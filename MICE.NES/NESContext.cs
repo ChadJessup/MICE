@@ -25,8 +25,10 @@ namespace MICE.Nintendo
             InputHandler inputHandler,
             ScrollHandler scrollHandler,
             PaletteHandler paletteHandler,
-            BackgroundHandler backgroundHandler)
+            BackgroundHandler backgroundHandler,
+            MICE.Nintendo.Components.APU apu)
         {
+            this.APU = apu;
             this.CPU = cpu;
             this.PPU = ppu;
             this.PixelMuxer = pixelMuxer;
@@ -54,6 +56,7 @@ namespace MICE.Nintendo
         }
 
         public ICPU CPU { get; }
+        public MICE.Nintendo.Components.APU APU { get; }
         public RicohRP2C02 PPU { get; }
         public PixelMuxer PixelMuxer { get; }
         public InputHandler InputHandler { get; }

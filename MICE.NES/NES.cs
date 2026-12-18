@@ -1,4 +1,4 @@
-﻿using MICE.Common.Interfaces;
+using MICE.Common.Interfaces;
 using MICE.Components.Memory;
 using MICE.CPU.MOS6502;
 using MICE.Nintendo.Components;
@@ -16,6 +16,12 @@ namespace MICE.Nintendo
 {
     public class NES : ISystem
     {
+        private static class Constants
+        {
+            // After power or reset the APU acts as if $4017 were written 9 to 12 cycles before the first instruction.
+            public const int APUCyclesBeforeFirstInstruction = 9;
+        }
+
         private readonly NESContext context;
         private readonly Dictionary<string, string> addressLabels = new Dictionary<string, string>()
         {
@@ -61,6 +67,7 @@ namespace MICE.Nintendo
 
             this.CPU = (Ricoh2A03)this.context.CPU;
             this.CPUMemoryMap = this.CPU.MemoryMap;
+            this.APU = this.context.APU;
 
             this.InputHandler = context.InputHandler;
         }
@@ -84,6 +91,7 @@ namespace MICE.Nintendo
 
         public NESCartridge Cartridge { get; private set; }
         public Ricoh2A03 CPU { get; private set; }
+        public MICE.Nintendo.Components.APU APU { get; private set; }
 
         public InputHandler InputHandler { get; }
         public byte[] Screen { get; private set; } = new byte[256 * 240];
@@ -101,7 +109,7 @@ namespace MICE.Nintendo
                 throw new InvalidOperationException("Cartridge must be loaded first, unable to power on.");
             }
 
-            this.PPU.Registers.OAMDMA.AfterWriteAction = this.DMATransfer;
+            this.PPU.Registers.OAMDMA.AfterWriteAction = this.RequestOAMDMA;
 
             this.MapToCartridge();
 
@@ -109,6 +117,27 @@ namespace MICE.Nintendo
 
             // Each CPU cycle is 3 PPU dots. The CPU's memory access lands after the 2nd dot, and the NMI line is
             // sampled at the end of the cycle, so register reads and NMI timing line up with the hardware.
+            if (this.Cartridge.Mapper is MICE.Nintendo.Mappers.BaseMapper mapper)
+            {
+                mapper.CPUCycle = () => this.CPU.CurrentCycle;
+            }
+
+            // At power the APU acts as if $00 was written to $4017 9 cycles before the first instruction runs
+            // (the reset sequence's cycles aren't otherwise emulated at power).
+            this.APU.Reset(isSoftReset: false);
+            for (int i = 0; i < Constants.APUCyclesBeforeFirstInstruction; i++)
+            {
+                this.APU.Step();
+            }
+
+            this.isNMIPending = false;
+            this.previousNMILine = false;
+            this.isOAMDMAPending = false;
+            this.isDMCScheduled = false;
+
+            this.APU.CPUCycle = () => this.CPU.CurrentCycle;
+            this.CPU.NMIHijack = this.TakePendingNMI;
+            this.CPU.RunDMA = this.RunDMA;
             this.CPU.PowerOn(this.StartCPUCycle, this.EndCPUCycle);
             this.PPU.PowerOn(this.cycleCompleteAction);
 
@@ -116,6 +145,120 @@ namespace MICE.Nintendo
             this.PPU.Step();
 
             this.IsPaused = false;
+        }
+
+        /// <summary>
+        /// Presses the reset button: the CPU restarts from the reset vector with RAM kept, the APU is silenced,
+        /// and the PPU's control registers are cleared.
+        /// </summary>
+        public void SoftReset()
+        {
+            this.PPU.SoftReset();
+            this.APU.Reset(isSoftReset: true);
+            this.isNMIPending = false;
+
+            // The CPU's reset sequence runs 7 cycles; the APU's $4017 rewrite comes 9 cycles before the first instruction.
+            for (int i = 0; i < Constants.APUCyclesBeforeFirstInstruction - 7; i++)
+            {
+                this.APU.Step();
+            }
+
+            this.CPU.SoftReset();
+        }
+
+        /// <summary>
+        /// Used by the CPU when an NMI arrives during an IRQ or BRK: the NMI is taken over that sequence instead.
+        /// </summary>
+        private bool TakePendingNMI()
+        {
+            if (!this.isNMIPending)
+            {
+                return false;
+            }
+
+            this.isNMIPending = false;
+            this.CPU.PreviousRunIrq = this.CPU.CurrentRunIrq = false;
+            return true;
+        }
+
+        // DMC DMA scheduling (https://www.nesdev.org/wiki/DMA): a "load" DMA (the DMC was just enabled) tries to halt
+        // the CPU on a get cycle, a "reload" DMA (the sample buffer emptied) on a put cycle. The halt only succeeds on a
+        // CPU read cycle; on a write it retries the next cycle. After the halt come a dummy cycle, an alignment cycle if
+        // needed, and the sample read on a get cycle: 3 or 4 cycles in all.
+        private bool isDMCScheduled;
+        private long dmcEarliestHalt;
+        private bool dmcHaltsOnGet;
+
+        private long GetDMCHaltCycle()
+        {
+            var cycle = this.dmcEarliestHalt;
+            if (IsGetCycle(cycle) != this.dmcHaltsOnGet)
+            {
+                cycle++;
+            }
+
+            return cycle;
+        }
+
+        // The sample read is on the first get cycle after the halt and dummy cycles.
+        private static long GetDMCReadCycle(long haltCycle)
+            => IsGetCycle(haltCycle + 2) ? haltCycle + 2 : haltCycle + 3;
+
+        /// <summary>
+        /// A DMC sample fetch outside OAM DMA, run when the CPU is about to read. The halt, dummy and alignment cycles
+        /// repeat the CPU's pending read (which matters for registers like $2007).
+        /// </summary>
+        private void RunDMCDMA(ushort cpuReadAddress)
+        {
+            // Not yet time to halt: the CPU does this read, and the DMA tries again on the next read cycle.
+            if (!this.isDMCScheduled || this.CPU.CurrentCycle + 1 < this.GetDMCHaltCycle())
+            {
+                return;
+            }
+
+            this.CPU.IsDMARequested = false;
+
+            // Halt and dummy cycles. The controller ports see back-to-back reads as one read, so of these
+            // repeated reads only the first one clocks a controller.
+            this.DMADummyRead(cpuReadAddress, isFirst: true);
+            this.DMADummyRead(cpuReadAddress, isFirst: false);
+
+            // Alignment: the fetch itself happens on a get cycle.
+            if (!IsGetCycle(this.CPU.CurrentCycle + 1))
+            {
+                this.DMADummyRead(cpuReadAddress, isFirst: false);
+            }
+
+            this.ReadDMCSample();
+        }
+
+        private void ReadDMCSample()
+        {
+            var sample = this.CPU.ReadCycle(this.APU.DMCAddress);
+            this.APU.SetDMCSample(sample);
+
+            // Only now, after the APU took the byte (and cleared its request), so the read cycle's end doesn't
+            // schedule the same fetch again.
+            this.isDMCScheduled = false;
+            this.CPU.IsDMARequested = false;
+        }
+
+        /// <summary>
+        /// Gets whether a CPU cycle is a DMA "get" (read) cycle; the others are "put" (write) cycles. OAM DMA reads on these too.
+        /// Which parity is "get" was chosen to match the test ROMs (cpu_interrupts_v2 4-irq_and_dma, sprdma_and_dmc_dma).
+        /// </summary>
+        private static bool IsGetCycle(long cycle) => (cycle & 1) == 1;
+
+        private void DMADummyRead(ushort address, bool isFirst)
+        {
+            if (!isFirst && (address == 0x4016 || address == 0x4017))
+            {
+                this.CPU.CycleFinished();
+            }
+            else
+            {
+                this.CPU.ReadCycle(address);
+            }
         }
 
         private void StartCPUCycle()
@@ -127,8 +270,15 @@ namespace MICE.Nintendo
         private void EndCPUCycle()
         {
             this.PPU.Step();
+
+            // The CPU sees the APU's IRQ output as it was going into this cycle.
+            this.apuIRQLine = this.APU.IRQLine;
+            this.APU.Step();
+
             this.HandleInterrupts();
         }
+
+        private bool apuIRQLine;
 
         private void DoPerCPUCycle()
         {
@@ -154,6 +304,19 @@ namespace MICE.Nintendo
             // The NMI is taken at the end of an instruction if it was pending before the instruction's last cycle.
             this.CPU.PreviousRunIrq = this.CPU.CurrentRunIrq;
             this.CPU.CurrentRunIrq = this.isNMIPending;
+
+            // IRQ is level triggered and masked by the I flag, polled the same way.
+            this.CPU.PreviousIRQ = this.CPU.CurrentIRQ;
+            this.CPU.CurrentIRQ = this.apuIRQLine && !this.CPU.AreInterruptsDisabled;
+
+            if (this.APU.IsDMCDMAPending && !this.isDMCScheduled)
+            {
+                this.isDMCScheduled = true;
+                this.dmcEarliestHalt = this.CPU.CurrentCycle + 1;
+                this.dmcHaltsOnGet = this.APU.IsDMCLoadDMA;
+            }
+
+            this.CPU.IsDMARequested = (this.isDMCScheduled || this.isOAMDMAPending) && !this.isInDMA;
         }
 
         private void StepPPU()
@@ -247,29 +410,81 @@ namespace MICE.Nintendo
         }
 
         private bool isInDMA;
-        public void DMATransfer(int? address, byte value)
+        private bool isOAMDMAPending;
+        private byte oamDMAPage;
+
+        /// <summary>
+        /// A write to $4014 schedules an OAM DMA from that page. It halts the CPU on its next read cycle, so a second
+        /// write before then (like the double write of INC $4014) just changes the page: one DMA happens.
+        /// </summary>
+        private void RequestOAMDMA(int? address, byte value)
+        {
+            this.oamDMAPage = value;
+            this.isOAMDMAPending = true;
+            this.CPU.IsDMARequested = true;
+        }
+
+        /// <summary>
+        /// Runs whichever DMA is waiting, on a CPU read cycle (the address the CPU was about to read).
+        /// </summary>
+        private void RunDMA(ushort cpuReadAddress)
+        {
+            if (this.isOAMDMAPending)
+            {
+                this.isOAMDMAPending = false;
+                this.DMATransfer(cpuReadAddress);
+            }
+            else
+            {
+                this.RunDMCDMA(cpuReadAddress);
+            }
+        }
+
+        private void DMATransfer(ushort cpuReadAddress)
         {
             this.isInDMA = true;
-            ushort readAddress = (ushort)(value << 8);
+            ushort readAddress = (ushort)(this.oamDMAPage << 8);
             var lastCycle = CPU.CurrentCycle;
 
-            if (CPU.CurrentCycle % 2 != 0)
+            // OAM DMA halts the CPU on this read cycle (the CPU's read is repeated); if the next cycle isn't a get cycle
+            // it needs an alignment cycle, so that the 256 read/write pairs read on get cycles: 513 or 514 cycles in all.
+            this.DMADummyRead(cpuReadAddress, isFirst: true);
+            if (!IsGetCycle(CPU.CurrentCycle + 1))
             {
-                CPU.CycleFinished();
+                this.DMADummyRead(cpuReadAddress, isFirst: false);
             }
-
-            CPU.CycleFinished();
 
             var oamAddress = this.PPU.Registers.OAMADDR.ReadInternal();
 
             for (int i = 0; i < 256; i++)
             {
-                // Read cycle
-                var readByte = CPU.ReadByteAt((ushort)(readAddress + i));
+                // A DMC DMA during OAM DMA overlaps its halt/dummy/alignment with OAM's own cycles: it only takes over
+                // a get cycle for its read, then OAM needs a cycle to realign. 2 cycles in the common case.
+                if (this.isDMCScheduled && CPU.CurrentCycle + 1 >= GetDMCReadCycle(this.GetDMCHaltCycle()))
+                {
+                    this.ReadDMCSample();
+                    CPU.CycleFinished();
+                }
 
-                // Write cycle... OAMADDR wraps around within the 256 bytes of OAM.
+                // Read (get) cycle.
+                var readByte = CPU.ReadCycle((ushort)(readAddress + i));
+
+                // Write (put) cycle... OAMADDR wraps around within the 256 bytes of OAM.
                 CPU.CycleFinished();
                 this.PPU.WriteOAM((byte)(oamAddress + i), readByte);
+            }
+
+            // A DMC DMA that came due at the very end overlaps what it can with the last OAM cycles: 1 extra cycle if
+            // its halt was on the second-to-last write, 3 if on the last.
+            if (this.isDMCScheduled)
+            {
+                var dmcRead = GetDMCReadCycle(Math.Max(this.GetDMCHaltCycle(), CPU.CurrentCycle));
+                while (CPU.CurrentCycle + 1 < dmcRead)
+                {
+                    CPU.CycleFinished();
+                }
+
+                this.ReadDMCSample();
             }
 
             //this.CPUMemoryMap.BulkTransfer(readAddress, this.PPU.PrimaryOAM.Data, this.PPU.Registers.OAMADDR, 256);

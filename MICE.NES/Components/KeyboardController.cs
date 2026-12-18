@@ -54,9 +54,15 @@ namespace MICE.Nintendo.Components
 
         public override void Write(int index, byte value)
         {
+            // Only bit 0 is the strobe line. While it's high the shift register keeps reloading (reads give A);
+            // a write that leaves it low doesn't reload anything.
             this.IsStrobing = (value & 1) == 1;
             this.IsReadingInputs = !this.IsStrobing;
-            this.readCount = 0;
+
+            if (this.IsStrobing)
+            {
+                this.readCount = 0;
+            }
         }
 
         public override byte[] GetBytes() => throw new NotImplementedException();

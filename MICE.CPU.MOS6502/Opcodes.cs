@@ -1,4 +1,4 @@
-﻿#pragma warning disable CA1801 // Review unused parameters
+#pragma warning disable CA1801 // Review unused parameters
 using MICE.Components.CPU;
 using System;
 using System.Collections.Generic;
@@ -113,8 +113,8 @@ namespace MICE.CPU.MOS6502
                     CPU.IsCarry = (value & 1) == 1;
                     byte shiftedValue = (byte)(value >> 1);
 
-                    // Spin cycle for the work above.
-                    CPU.CycleFinished();
+                    // Read-modify-write: the unmodified value is written back first, then the result.
+                    CPU.WriteByteAt(address, value);
                     CPU.WriteByteAt(address, shiftedValue);
 
                     CPU.IsNegative = false;
@@ -136,7 +136,11 @@ namespace MICE.CPU.MOS6502
                     this.WriteByteToRegister(CPU.Registers.A, this.ROR(CPU.Registers.A, consumeCycle: false), S: false, Z: false);
                     break;
                 default:
-                    CPU.WriteByteAt(address, this.ROR(CPU.ReadByteAt(address)));
+                    var value = CPU.ReadByteAt(address);
+
+                    // Read-modify-write: the unmodified value is written back first, then the result.
+                    CPU.WriteByteAt(address, value);
+                    CPU.WriteByteAt(address, this.ROR(value, consumeCycle: false));
                     break;
             }
         }
@@ -154,7 +158,11 @@ namespace MICE.CPU.MOS6502
                     this.WriteByteToRegister(CPU.Registers.A, this.ROL(CPU.Registers.A, consumeCycle: false), S: false, Z: false);
                     break;
                 default:
-                    CPU.WriteByteAt(address, this.ROL(CPU.ReadByteAt(address)));
+                    var value = CPU.ReadByteAt(address);
+
+                    // Read-modify-write: the unmodified value is written back first, then the result.
+                    CPU.WriteByteAt(address, value);
+                    CPU.WriteByteAt(address, this.ROL(value, consumeCycle: false));
                     break;
             }
         }
@@ -170,6 +178,8 @@ namespace MICE.CPU.MOS6502
                 ? CPU.Registers.A
                 : CPU.ReadByteAt(address);
 
+            var original = value;
+
             CPU.IsCarry = (value & 0b10000000) == 0b10000000;
             value = (byte)(value << 1);
 
@@ -179,9 +189,8 @@ namespace MICE.CPU.MOS6502
             }
             else
             {
-                // Consume cycle for work above.
-                CPU.CycleFinished();
-
+                // Read-modify-write: the unmodified value is written back first, then the result.
+                CPU.WriteByteAt(address, original);
                 CPU.WriteByteAt(address, value);
 
                 this.HandleNegative(value);
@@ -197,8 +206,8 @@ namespace MICE.CPU.MOS6502
         {
             var value = CPU.ReadByteAt(address);
 
-            // Dummy write cycle while the value is incremented.
-            CPU.CycleFinished();
+            // Read-modify-write: the unmodified value is written back first, then the result.
+            CPU.WriteByteAt(address, value);
             CPU.WriteByteAt(address, ++value);
 
             this.HandleNegative(value);
@@ -213,9 +222,10 @@ namespace MICE.CPU.MOS6502
         {
             var value = CPU.ReadByteAt(address);
 
-            value--;
-            CPU.CycleFinished();
+            // Read-modify-write: the unmodified value is written back first, then the result.
+            CPU.WriteByteAt(address, value);
 
+            value--;
             CPU.WriteByteAt(address, value);
 
             this.HandleNegative(value);
@@ -344,7 +354,7 @@ namespace MICE.CPU.MOS6502
         public void PLA(OpcodeContainer container, ushort address)
         {
             // Dummy Read
-            CPU.CycleFinished();
+            CPU.DummyReadCycle();
 
             this.WriteByteToRegister(CPU.Registers.A, CPU.StackPopByte(), S: true, Z: true);
         }
@@ -356,7 +366,7 @@ namespace MICE.CPU.MOS6502
         public void PLP(OpcodeContainer container, ushort address)
         {
             // Dummy read while the stack pointer is incremented.
-            CPU.CycleFinished();
+            CPU.DummyReadCycle();
 
             this.WriteByteToRegister(CPU.Registers.P, CPU.StackPopByte(), S: false, Z: false);
             CPU.WillBreak = false;
@@ -404,6 +414,7 @@ namespace MICE.CPU.MOS6502
         public void BRK(OpcodeContainer container, ushort address)
         {
             // BRK skips a padding byte. The B flag only exists in the copy of P pushed to the stack.
+            // (If an NMI hijacks the BRK it is taken here, through the NMI vector.)
             CPU.HandleInterruptRequest(InterruptType.BRK, (ushort)(CPU.Registers.PC + 1), isBreak: true);
         }
 
@@ -451,10 +462,19 @@ namespace MICE.CPU.MOS6502
             CPU.SetPCTo(address);
         }
 
-        [MOS6502Opcode(0x20, "JSR", AddressingModes.Absolute, timing: 6, length: 3, verify: false)]
+        // JSR is decoded like an immediate: only the low byte of the target is read before the return address is pushed.
+        [MOS6502Opcode(0x20, "JSR", AddressingModes.Immediate, timing: 6, length: 3, verify: false)]
         public void JSR(OpcodeContainer container, ushort address)
         {
-            CPU.StackPushShort((ushort)(CPU.Registers.PC - 1));
+            // Cycle 2: low byte of the target. PC now points at the high byte, which is the return address pushed.
+            var low = CPU.ReadByteAt(address);
+
+            // Cycle 3: dummy stack read; cycles 4-5: push PCH, PCL.
+            CPU.StackPushShort(CPU.Registers.PC);
+
+            // Cycle 6: high byte of the target, read only after the pushes (which matters if they overwrote it).
+            var high = CPU.ReadByteAt(CPU.Registers.PC);
+            address = (ushort)((high << 8) | low);
 
             CPU.SetPCTo(address);
 
@@ -468,7 +488,7 @@ namespace MICE.CPU.MOS6502
         public void RTS(OpcodeContainer container, ushort address)
         {
             // Increment PC value.
-            CPU.CycleFinished();
+            CPU.DummyReadCycle();
 
             CPU.SetPCTo((ushort)(CPU.StackPopShort() + 1));
         }
@@ -746,12 +766,13 @@ namespace MICE.CPU.MOS6502
         public void ISC(OpcodeContainer container, ushort address)
         {
             var value = CPU.ReadByteAt(address);
+            var original = value;
 
             value++;
             this.ADD(container, (byte)(value ^ 0xFF));
 
-            // Dummy write cycle of the read-modify-write.
-            CPU.CycleFinished();
+            // Read-modify-write: the unmodified value is written back first, then the result.
+            CPU.WriteByteAt(address, original);
             CPU.WriteByteAt(address, value);
         }
 
@@ -765,6 +786,7 @@ namespace MICE.CPU.MOS6502
         public void SLO(OpcodeContainer container, ushort address)
         {
             var value = CPU.ReadByteAt(address);
+            var original = value;
 
             CPU.IsCarry = (value & 0x80) != 0;
 
@@ -774,8 +796,8 @@ namespace MICE.CPU.MOS6502
 
             this.WriteByteToRegister(CPU.Registers.A, (byte)(CPU.Registers.A | shifted), S: true, Z: true);
 
-            // Dummy write cycle of the read-modify-write.
-            CPU.CycleFinished();
+            // Read-modify-write: the unmodified value is written back first, then the result.
+            CPU.WriteByteAt(address, original);
             CPU.WriteByteAt(address, (byte)shifted);
         }
 
@@ -789,6 +811,7 @@ namespace MICE.CPU.MOS6502
         public void RLA(OpcodeContainer container, ushort address)
         {
             var value = CPU.ReadByteAt(address);
+            var original = value;
 
             byte oldCarry = (byte)(CPU.IsCarry ? 0x0b00000001 : 0x0);
             CPU.IsCarry = (value & 0b10000000) != 0;
@@ -799,8 +822,8 @@ namespace MICE.CPU.MOS6502
 
             this.WriteByteToRegister(CPU.Registers.A, (byte)(CPU.Registers.A & shifted), S: true, Z: true);
 
-            // Dummy write cycle of the read-modify-write.
-            CPU.CycleFinished();
+            // Read-modify-write: the unmodified value is written back first, then the result.
+            CPU.WriteByteAt(address, original);
             CPU.WriteByteAt(address, shifted);
         }
 
@@ -814,6 +837,7 @@ namespace MICE.CPU.MOS6502
         public void SRE(OpcodeContainer container, ushort address)
         {
             var value = CPU.ReadByteAt(address);
+            var original = value;
 
             CPU.IsCarry = (value & 0b00000001) != 0;
 
@@ -823,8 +847,8 @@ namespace MICE.CPU.MOS6502
 
             this.WriteByteToRegister(CPU.Registers.A, (byte)(CPU.Registers.A ^ shifted), S: true, Z: true);
 
-            // Dummy write cycle of the read-modify-write.
-            CPU.CycleFinished();
+            // Read-modify-write: the unmodified value is written back first, then the result.
+            CPU.WriteByteAt(address, original);
             CPU.WriteByteAt(address, shifted);
         }
 
@@ -839,9 +863,11 @@ namespace MICE.CPU.MOS6502
         {
             var value = CPU.ReadByteAt(address);
 
-            var shiftedValue = this.ROR(value);
+            var shiftedValue = this.ROR(value, consumeCycle: false);
             this.ADD(container, shiftedValue);
 
+            // Read-modify-write: the unmodified value is written back first, then the result.
+            CPU.WriteByteAt(address, value);
             CPU.WriteByteAt(address, shiftedValue);
         }
 
@@ -864,41 +890,94 @@ namespace MICE.CPU.MOS6502
         public void DCP(OpcodeContainer container, ushort address)
         {
             var value = CPU.ReadByteAt(address);
+            var original = value;
 
             value--;
             this.CompareValues(CPU.Registers.A, value, S: true, Z: true, C: true);
 
-            // Dummy write cycle of the read-modify-write.
-            CPU.CycleFinished();
+            // Read-modify-write: the unmodified value is written back first, then the result.
+            CPU.WriteByteAt(address, original);
             CPU.WriteByteAt(address, value);
         }
 
-        //SYA - this seems to be a very poopy opcode to implement: http://forums.nesdev.com/viewtopic.php?f=3&t=3831&start=30
-        // Implementation below is how Mesen implemented it.
+        // The SH* stores (SHY, SHX, SHA, TAS) write (register AND (base address high byte + 1)), and when indexing
+        // crosses a page that value also replaces the high byte of the address written to.
+        // See http://forums.nesdev.com/viewtopic.php?f=3&t=3831&start=30; behavior as in Mesen.
+        private void StoreHighByteAnd(ushort address, byte register)
+        {
+            // If a DMA halted the CPU just before the write, the high byte drops out of the equation: a plain store.
+            if (AddressingMode.LastIndexHadDMA)
+            {
+                CPU.WriteByteAt(address, register);
+                return;
+            }
+
+            var baseAddress = AddressingMode.LastBaseAddress;
+            var value = (byte)(register & ((baseAddress >> 8) + 1));
+
+            if ((baseAddress & 0xFF00) != (address & 0xFF00))
+            {
+                address = (ushort)((value << 8) | (address & 0x00FF));
+            }
+
+            CPU.WriteByteAt(address, value);
+        }
+
+        // aka SYA
         [MOS6502Opcode(0x9C, "SHY", AddressingModes.AbsoluteX, timing: 5, length: 3, unofficial: true)]
+        public void SHY(OpcodeContainer container, ushort address) => this.StoreHighByteAnd(address, CPU.Registers.Y);
 
-        public void SHY(OpcodeContainer container, ushort address)
-        {
-            byte addrHigh = (byte)(address >> 8);
-            byte addrLow = (byte)(address & 0xFF);
-            byte combined = (byte)(CPU.Registers.Y & (addrHigh + 1));
-
-            ushort newAddress = (ushort)(((CPU.Registers.Y & (addrHigh + 1)) << 8) | addrLow);
-            CPU.WriteByteAt(newAddress, combined);
-        }
-
-        // aka, SXA - this seems to be a very poopy opcode to implement: http://forums.nesdev.com/viewtopic.php?f=3&t=3831&start=30
-        // Implementation below is how Mesen implemented it.
+        // aka SXA
         [MOS6502Opcode(0x9E, "SHX", AddressingModes.AbsoluteY, timing: 5, length: 3, unofficial: true)]
-        public void SHX(OpcodeContainer container, ushort address)
-        {
-            byte addrHigh = (byte)(address >> 8);
-            byte addrLow = (byte)(address & 0xFF);
-            byte value = (byte)(CPU.Registers.X & (addrHigh + 1));
+        public void SHX(OpcodeContainer container, ushort address) => this.StoreHighByteAnd(address, CPU.Registers.X);
 
-            ushort newAddress = (ushort)(((CPU.Registers.X & (addrHigh + 1)) << 8) | addrLow);
-            CPU.WriteByteAt(newAddress, value);
+        // aka AHX / AXA
+        [MOS6502Opcode(0x9F, "SHA", AddressingModes.AbsoluteY, timing: 5, length: 3, unofficial: true)]
+        [MOS6502Opcode(0x93, "SHA", AddressingModes.IndirectY, timing: 6, length: 2, unofficial: true)]
+        public void SHA(OpcodeContainer container, ushort address)
+            => this.StoreHighByteAnd(address, (byte)(CPU.Registers.A & CPU.Registers.X));
+
+        // aka SHS / XAS: SP = A AND X, then stored like SHA.
+        [MOS6502Opcode(0x9B, "TAS", AddressingModes.AbsoluteY, timing: 5, length: 3, unofficial: true)]
+        public void TAS(OpcodeContainer container, ushort address)
+        {
+            CPU.Registers.SP.Write((byte)(CPU.Registers.A & CPU.Registers.X));
+            this.StoreHighByteAnd(address, CPU.Registers.SP);
         }
+
+        // aka LAR: A, X and SP = memory AND SP.
+        [MOS6502Opcode(0xBB, "LAS", AddressingModes.AbsoluteY, timing: 4, length: 3, unofficial: true)]
+        public void LAS(OpcodeContainer container, ushort address)
+        {
+            var value = (byte)(CPU.ReadByteAt(address) & CPU.Registers.SP);
+
+            CPU.Registers.SP.Write(value);
+            this.WriteByteToRegister(CPU.Registers.X, value, S: false, Z: false);
+            this.WriteByteToRegister(CPU.Registers.A, value, S: true, Z: true);
+        }
+
+        // aka XAA: A = (A OR magic) AND X AND immediate. The "magic" constant varies between chips; $EE is common.
+        [MOS6502Opcode(0x8B, "ANE", AddressingModes.Immediate, timing: 2, length: 2, unofficial: true)]
+        public void ANE(OpcodeContainer container, ushort address)
+        {
+            var value = CPU.ReadByteAt(address);
+            this.WriteByteToRegister(CPU.Registers.A, (byte)((CPU.Registers.A | 0xEE) & CPU.Registers.X & value), S: true, Z: true);
+        }
+
+        // aka KIL / HLT: the CPU locks up, only a reset recovers it. Emulated by executing the same opcode forever.
+        [MOS6502Opcode(0x02, "JAM", AddressingModes.Implied, timing: 2, length: 1, unofficial: true)]
+        [MOS6502Opcode(0x12, "JAM", AddressingModes.Implied, timing: 2, length: 1, unofficial: true)]
+        [MOS6502Opcode(0x22, "JAM", AddressingModes.Implied, timing: 2, length: 1, unofficial: true)]
+        [MOS6502Opcode(0x32, "JAM", AddressingModes.Implied, timing: 2, length: 1, unofficial: true)]
+        [MOS6502Opcode(0x42, "JAM", AddressingModes.Implied, timing: 2, length: 1, unofficial: true)]
+        [MOS6502Opcode(0x52, "JAM", AddressingModes.Implied, timing: 2, length: 1, unofficial: true)]
+        [MOS6502Opcode(0x62, "JAM", AddressingModes.Implied, timing: 2, length: 1, unofficial: true)]
+        [MOS6502Opcode(0x72, "JAM", AddressingModes.Implied, timing: 2, length: 1, unofficial: true)]
+        [MOS6502Opcode(0x92, "JAM", AddressingModes.Implied, timing: 2, length: 1, unofficial: true)]
+        [MOS6502Opcode(0xB2, "JAM", AddressingModes.Implied, timing: 2, length: 1, unofficial: true)]
+        [MOS6502Opcode(0xD2, "JAM", AddressingModes.Implied, timing: 2, length: 1, unofficial: true)]
+        [MOS6502Opcode(0xF2, "JAM", AddressingModes.Implied, timing: 2, length: 1, unofficial: true)]
+        public void JAM(OpcodeContainer container, ushort address) => CPU.SetPCTo((ushort)(CPU.Registers.PC - 1));
 
         #endregion
 
@@ -938,7 +1017,7 @@ namespace MICE.CPU.MOS6502
 
             if (consumeCycle)
             {
-                CPU.CycleFinished();
+                CPU.DummyReadCycle();
             }
 
             return result;
@@ -959,7 +1038,7 @@ namespace MICE.CPU.MOS6502
 
             if (consumeCycle)
             {
-                CPU.CycleFinished();
+                CPU.DummyReadCycle();
             }
 
             return result;
@@ -986,28 +1065,41 @@ namespace MICE.CPU.MOS6502
         private (int cycles, int pcDelta) Branch(bool condition)
         {
             var originalPC = CPU.Registers.PC.Read();
+
+            // Interrupt state as polled before the operand fetch (cycle 2).
+            var nmiBeforeCycle2 = CPU.CurrentRunIrq;
+            var irqBeforeCycle2 = CPU.CurrentIRQ;
+
             var offset = (sbyte)CPU.ReadNextByte();
 
             CPU.IncrementPC();
 
-            ushort newPC = (ushort)(CPU.Registers.PC + offset);
+            ushort nextPC = CPU.Registers.PC;
+            ushort newPC = (ushort)(nextPC + offset);
 
             var cycles = 0;
 
             if (condition)
             {
-                if (!AddressingMode.WasSamePage(CPU.Registers.PC, offset))
-                {
-                    cycles++;
+                // Cycle 3: dummy read of the next opcode while the offset is added to PCL.
+                CPU.DummyReadCycle(nextPC);
+                cycles++;
 
-                    // TODO: This seems to throw off the cycles, gotta figure it out...
-                    CPU.CycleFinished();
+                if ((newPC & 0xFF00) != (nextPC & 0xFF00))
+                {
+                    // Cycle 4: dummy read with PCH not yet fixed. Interrupts are polled before this cycle as usual.
+                    CPU.DummyReadCycle((ushort)((nextPC & 0xFF00) | (newPC & 0x00FF)));
+                    cycles++;
+                }
+                else
+                {
+                    // A taken branch that stays on its page doesn't poll for interrupts before its last cycle, only
+                    // before cycle 2, so an interrupt that arrives during the branch waits one more instruction.
+                    CPU.PreviousRunIrq = nmiBeforeCycle2;
+                    CPU.PreviousIRQ = irqBeforeCycle2;
                 }
 
                 CPU.SetPCTo(newPC);
-                CPU.CycleFinished();
-
-                cycles++;
             }
 
             if (MOS6502.IsDebug)
@@ -1110,7 +1202,7 @@ namespace MICE.CPU.MOS6502
                 case AddressingModes.IndirectY:
                     if (!samePage.Value)
                     {
-                        CPU.CycleFinished();
+                        CPU.DummyReadCycle();
                     }
                     break;
                 default:

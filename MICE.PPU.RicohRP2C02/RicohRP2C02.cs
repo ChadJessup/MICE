@@ -41,7 +41,52 @@ namespace MICE.PPU.RicohRP2C02
             this.PixelMuxer = pixelMuxer;
         }
 
-        public byte RegisterLatch { get; set; }
+        private static class OpenBus
+        {
+            // Bits of the PPU's I/O latch decay to 0 if not refreshed for about 600 ms; 30 frames is about 500 ms.
+            public const int DecayFrames = 30;
+        }
+
+        private byte registerLatch;
+        private readonly long[] latchBitRefreshFrame = new long[8];
+
+        /// <summary>
+        /// Gets or sets the PPU's I/O latch ("decay register"), which reads of write-only registers and undriven bits return.
+        /// Setting it (any register write) refreshes all 8 bits.
+        /// </summary>
+        public byte RegisterLatch
+        {
+            get
+            {
+                for (int bit = 0; bit < 8; bit++)
+                {
+                    if ((this.registerLatch & (1 << bit)) != 0 && this.FrameNumber - this.latchBitRefreshFrame[bit] > OpenBus.DecayFrames)
+                    {
+                        this.registerLatch &= (byte)~(1 << bit);
+                    }
+                }
+
+                return this.registerLatch;
+            }
+
+            set => this.RefreshLatch(value, 0xFF);
+        }
+
+        /// <summary>
+        /// Refreshes the latch bits a register read drives (given by <paramref name="mask"/>).
+        /// </summary>
+        public void RefreshLatch(byte value, byte mask)
+        {
+            this.registerLatch = (byte)((this.registerLatch & ~mask) | (value & mask));
+
+            for (int bit = 0; bit < 8; bit++)
+            {
+                if ((mask & (1 << bit)) != 0)
+                {
+                    this.latchBitRefreshFrame[bit] = this.FrameNumber;
+                }
+            }
+        }
         public bool IsPowered { get; private set; }
         public byte[] ScreenData { get; private set; } = new byte[256 * 240];
 
@@ -173,6 +218,8 @@ namespace MICE.PPU.RicohRP2C02
 
         public int Step()
         {
+            this.dotCount++;
+
             // A scanline is 341 dots (0-340).
             if (++this.Cycle > 340)
             {
@@ -228,6 +275,19 @@ namespace MICE.PPU.RicohRP2C02
                     if (cycle == 64)
                     {
                         this.SecondaryOAM.Data.Clear(0xFF);
+                    }
+                    else if (cycle >= 65)
+                    {
+                        // Sprite evaluation reads OAM on odd dots 65-255; it's what sets the overflow flag.
+                        if (cycle == 65)
+                        {
+                            this.SpriteHandler.StartOverflowEvaluation();
+                        }
+
+                        if ((cycle & 1) == 1 && isRenderingEnabled)
+                        {
+                            this.SpriteHandler.StepOverflowEvaluation(this.PrimaryOAM, scanLine);
+                        }
                     }
                 }
                 else if (cycle == 257)
@@ -321,8 +381,13 @@ namespace MICE.PPU.RicohRP2C02
             this.Registers.PPUDATA.ReadShortInsteadAction = (_, value) => this.InternalRegisters.v;
             this.Registers.PPUDATA.AfterReadAction = (_, value) =>
             {
-                // Reads refresh the I/O latch too (open bus repeats the last value transferred).
-                this.RegisterLatch = value;
+                if (this.wasPPUDATAReadIgnored)
+                {
+                    return;
+                }
+
+                // Reads refresh the I/O latch too; palette reads only drive the low 6 bits.
+                this.RefreshLatch(value, this.lastPPUDATAReadWasPalette ? (byte)0x3F : (byte)0xFF);
                 this.InternalRegisters.v += (ushort)this.VRAMAddressIncrement;
             };
             this.Registers.PPUDATA.AfterWriteAction = (_, value) =>
@@ -335,14 +400,29 @@ namespace MICE.PPU.RicohRP2C02
 
             this.Registers.PPUDATA.ReadByteInsteadAction = (_, value) =>
             {
+                // Two $2007 reads on back-to-back CPU cycles: the PPU hasn't finished the first one, so the second
+                // returns the I/O latch and doesn't touch the buffer or the address (Mesen: 6 PPU dots).
+                this.wasPPUDATAReadIgnored = this.dotCount - this.lastPPUDATAReadDot < 6;
+                if (this.wasPPUDATAReadIgnored)
+                {
+                    return this.RegisterLatch;
+                }
+
+                this.lastPPUDATAReadDot = this.dotCount;
+
                 if ((this.InternalRegisters.v & 0x3FFF) >= 0x3F00)
                 {
+                    this.lastPPUDATAReadWasPalette = true;
+
+                    // Palette entries are 6 bits; the top 2 bits come from the I/O latch.
                     var paletteByte = this.MemoryMap.ReadByte(this.InternalRegisters.v);
                     this.MemoryMap.ReadBuffer = this.MemoryMap.ReadByte((ushort)(this.InternalRegisters.v - 0x1000));
 
-                    return paletteByte;
+                    // Greyscale (PPUMASK bit 0) applies to palette reads too.
+                    return (byte)((this.ApplyGrayScale((byte)(paletteByte & 0x3F))) | (this.RegisterLatch & 0xC0));
                 }
 
+                this.lastPPUDATAReadWasPalette = false;
                 var temp = this.MemoryMap.ReadBuffer;
                 this.MemoryMap.ReadBuffer = this.MemoryMap.ReadByte(this.InternalRegisters.v);
 
@@ -357,7 +437,7 @@ namespace MICE.PPU.RicohRP2C02
                 this.IsVBlank = false;
 
                 // The 3 status bits are driven onto the bus, the low 5 bits stay from the latch.
-                this.RegisterLatch = (byte)((this.RegisterLatch & 0x1F) | (value & 0xE0));
+                this.RefreshLatch(value, 0xE0);
 
                 // Clearing VBlank here drops the NMI line. Reading within a clock or two of VBlank being set clears it
                 // before the CPU samples the line, which is how the hardware suppresses that NMI.
@@ -394,7 +474,11 @@ namespace MICE.PPU.RicohRP2C02
             this.Registers.OAMADDR.ReadByteInsteadAction = (_, value) => this.RegisterLatch;
             this.Registers.OAMADDR.AfterWriteAction = (_, value) => this.RegisterLatch = value;
 
-            this.Registers.OAMDATA.ReadByteInsteadAction = (_, value) => this.PrimaryOAM[this.Registers.OAMADDR.ReadInternal()];
+            // While rendering, dots 1-64 of a visible line clear secondary OAM, and $2004 reads return $FF.
+            this.Registers.OAMDATA.ReadByteInsteadAction = (_, value) =>
+                this.IsRenderingEnabled && this.ScanLine >= 0 && this.ScanLine < 240 && this.Cycle >= 1 && this.Cycle <= 64
+                    ? (byte)0xFF
+                    : this.PrimaryOAM[this.Registers.OAMADDR.ReadInternal()];
             this.Registers.OAMDATA.AfterReadAction = (_, value) => this.RegisterLatch = value;
             this.Registers.OAMDATA.AfterWriteAction = (_, value) =>
             {
@@ -409,6 +493,19 @@ namespace MICE.PPU.RicohRP2C02
 
             this.IsPowered = true;
             this.Restart();
+        }
+
+        /// <summary>
+        /// The reset button: PPUCTRL, PPUMASK and the write toggle are cleared; VRAM, OAM and palettes are kept.
+        /// </summary>
+        public void SoftReset()
+        {
+            this.Registers.PPUCTRL.Write(0);
+            this.Registers.PPUMASK.Write(0);
+            this.InternalRegisters.w = true;
+            this.InternalRegisters.t = 0;
+            this.ScrollHandler.FineXScroll = 0;
+            this.MemoryMap.ReadBuffer = 0;
         }
 
         public void Restart()
@@ -496,6 +593,10 @@ namespace MICE.PPU.RicohRP2C02
             => this.PrimaryOAM[address] = (address & 0x03) == 0x02 ? (byte)(value & 0xE3) : value;
 
         private bool preventVBlank;
+        private long dotCount;
+        private long lastPPUDATAReadDot = long.MinValue / 2;
+        private bool wasPPUDATAReadIgnored;
+        private bool lastPPUDATAReadWasPalette;
 
         private void HandleVerticalBlankLines()
         {

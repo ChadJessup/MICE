@@ -103,17 +103,85 @@ namespace MICE.PPU.RicohRP2C02.Handlers
                     continue;
                 }
 
-                // Only 8 sprites fit on a line; a 9th sets the overflow flag.
-                // TODO(port): the hardware's buggy overflow search (diagonal OAM reads) isn't emulated.
+                // Only 8 sprites fit on a line. (The overflow flag is driven by StepOverflowEvaluation.)
                 if (this.currentScanlineSpriteCount == Constants.MaxSpritesOnLine)
                 {
-                    this.WasSpriteOverflow = true;
                     break;
                 }
 
                 var sprite = this.currentScanlineSprites[this.currentScanlineSpriteCount++];
                 sprite.Load(index, isSmallSprites, isPattern1000, oam);
                 sprite.GatherPattern(spriteRow, this.ppuMemoryMap);
+            }
+        }
+
+        // Sprite overflow flag timing (https://www.nesdev.org/wiki/PPU_sprite_evaluation). During dots 65-256 the PPU
+        // reads primary OAM on odd dots: each sprite's Y (one read), plus 3 more reads to copy a sprite that's in range.
+        // Once 8 sprites are found it keeps searching, but buggily: it increments the byte index m along with the sprite
+        // index n, so it compares tile, attribute and X bytes as if they were Y. The flag is set on the dot it finds a match.
+        private int overflowN;
+        private int overflowM;
+        private int overflowFound;
+        private int overflowCopyReads;
+        private bool isOverflowSearchDone;
+
+        /// <summary>
+        /// Starts sprite evaluation at dot 65 of a visible scanline.
+        /// </summary>
+        public void StartOverflowEvaluation()
+        {
+            this.overflowN = 0;
+            this.overflowM = 0;
+            this.overflowFound = 0;
+            this.overflowCopyReads = 0;
+            this.isOverflowSearchDone = false;
+        }
+
+        /// <summary>
+        /// One OAM read of sprite evaluation (called on odd dots 65-255 while rendering).
+        /// </summary>
+        public void StepOverflowEvaluation(OAM oam, int scanline)
+        {
+            if (this.isOverflowSearchDone)
+            {
+                return;
+            }
+
+            // Still copying the 3 remaining bytes of an in-range sprite.
+            if (this.overflowCopyReads > 0)
+            {
+                this.overflowCopyReads--;
+                return;
+            }
+
+            var spriteHeight = this.IsSmallSprites ? 8 : 16;
+
+            if (this.overflowFound < Constants.MaxSpritesOnLine)
+            {
+                var row = scanline - oam[this.overflowN * 4];
+                if (row >= 0 && row < spriteHeight)
+                {
+                    this.overflowFound++;
+                    this.overflowCopyReads = 3;
+                }
+            }
+            else
+            {
+                var row = scanline - oam[(this.overflowN * 4) + this.overflowM];
+                if (row >= 0 && row < spriteHeight)
+                {
+                    this.WasSpriteOverflow = true;
+                    this.isOverflowSearchDone = true;
+                    return;
+                }
+
+                // The hardware bug: m increments too (without carry into n).
+                this.overflowM = (this.overflowM + 1) & 0x03;
+            }
+
+            if (++this.overflowN == Constants.MaxSprites)
+            {
+                this.isOverflowSearchDone = true;
             }
         }
 

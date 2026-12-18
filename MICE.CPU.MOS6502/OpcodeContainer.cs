@@ -24,7 +24,7 @@ namespace MICE.CPU.MOS6502
 
         private static readonly string[] WriteInstructions =
         {
-            "STA", "STX", "STY", "SAX", "SHX", "SHY",
+            "STA", "STX", "STY", "SAX", "SHX", "SHY", "SHA", "TAS",
             "ASL", "LSR", "ROL", "ROR", "INC", "DEC",
             "SLO", "RLA", "SRE", "RRA", "DCP", "ISC",
         };

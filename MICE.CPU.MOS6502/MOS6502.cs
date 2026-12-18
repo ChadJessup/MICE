@@ -1,4 +1,4 @@
-﻿using MICE.Common;
+using MICE.Common;
 using MICE.Common.Interfaces;
 using Serilog;
 using System;
@@ -44,6 +44,33 @@ namespace MICE.CPU.MOS6502
         public bool PreviousRunIrq { get; set; }
 
         public bool CurrentRunIrq { get; set; }
+
+        /// <summary>
+        /// Gets or sets whether a (maskable) IRQ was being requested, and not masked by the I flag,
+        /// at the end of the previous cycle. Like NMI, IRQs are polled before an instruction's last cycle.
+        /// </summary>
+        public bool PreviousIRQ { get; set; }
+
+        /// <summary>
+        /// Gets or sets whether a (maskable) IRQ is being requested, and not masked by the I flag, at the end of this cycle.
+        /// </summary>
+        public bool CurrentIRQ { get; set; }
+
+        /// <summary>
+        /// Gets or sets a check made just before an IRQ or BRK reads its vector: if it returns true, an NMI arrived
+        /// during the sequence and takes it over (the NMI vector is used instead).
+        /// </summary>
+        public Func<bool>? NMIHijack { get; set; }
+
+        /// <summary>
+        /// Gets or sets whether a DMA wants to halt the CPU; it can only do so on a read cycle.
+        /// </summary>
+        public bool IsDMARequested { get; set; }
+
+        /// <summary>
+        /// Gets or sets what runs a requested DMA, given the address the CPU was about to read.
+        /// </summary>
+        public Action<ushort>? RunDMA { get; set; }
 
         /// <summary>
         /// Gets or sets the current cycle (or tick) or the CPU.  This increments a specific amount for each instruction that occurs.
@@ -210,6 +237,10 @@ namespace MICE.CPU.MOS6502
             this.MemoryMap.Write(0x4015, 0x00);
         }
 
+        /// <summary>
+        /// Takes a pending NMI, or an unmasked IRQ, at the end of an instruction.
+        /// </summary>
+        /// <returns>True if an NMI was taken (directly, or by hijacking an IRQ).</returns>
         public bool HandleIfIRQ()
         {
             if (this.PreviousRunIrq)
@@ -224,7 +255,34 @@ namespace MICE.CPU.MOS6502
                 return true;
             }
 
+            if (this.PreviousIRQ)
+            {
+                return this.HandleInterruptRequest(InterruptType.IRQ, this.Registers.PC);
+            }
+
             return false;
+        }
+
+        /// <summary>
+        /// Resets the CPU like the reset button: registers keep their values except SP (decremented by 3, as the
+        /// interrupt sequence runs with its writes suppressed), the I flag is set and PC comes from the reset vector.
+        /// </summary>
+        public void SoftReset()
+        {
+            this.CycleFinished();
+            this.CycleFinished();
+
+            for (int i = 0; i < 3; i++)
+            {
+                this.CycleFinished();
+                this.Registers.SP.Write((byte)(this.Registers.SP.ReadInternal() - 1));
+            }
+
+            this.AreInterruptsDisabled = true;
+            this.PreviousRunIrq = this.CurrentRunIrq = false;
+            this.PreviousIRQ = this.CurrentIRQ = false;
+
+            this.Registers.PC.Write(this.ReadShortAt(this.InterruptOffsets[InterruptType.Reset]));
         }
 
         public int FetchInstruction()
@@ -243,6 +301,50 @@ namespace MICE.CPU.MOS6502
             this.IncrementPC();
 
             return 1;
+        }
+
+        /// <summary>
+        /// Spends a cycle on one of the 6502's dummy reads (implied operands, index fix-ups, stack pre-reads, taken
+        /// branches...). The read itself has no effect worth emulating, but like any read cycle a DMA can halt the CPU here.
+        /// </summary>
+        public void DummyReadCycle()
+        {
+            if (this.IsDMARequested)
+            {
+                this.RunDMAAt(this.Registers.PC);
+            }
+
+            this.CycleFinished();
+        }
+
+        /// <summary>
+        /// A dummy read that really reads <paramref name="address"/>, for dummy reads that can hit registers with side
+        /// effects (such as the opcode-stream reads of implied instructions and branches, when executing from I/O space).
+        /// </summary>
+        public void DummyReadCycle(ushort address)
+        {
+            if (this.IsDMARequested)
+            {
+                this.RunDMAAt(address);
+            }
+
+            this.ReadCycle(address);
+        }
+
+        /// <summary>
+        /// Gets the number of DMAs that have halted the CPU (a few unofficial opcodes behave differently right after one).
+        /// </summary>
+        public long DMACount { get; private set; }
+
+        private void RunDMAAt(ushort address)
+        {
+            var cycle = this.CurrentCycle;
+            this.RunDMA?.Invoke(address);
+
+            if (this.CurrentCycle != cycle)
+            {
+                this.DMACount++;
+            }
         }
 
         /// <summary>
@@ -284,7 +386,14 @@ namespace MICE.CPU.MOS6502
 
         public void IncrementPC(int count = 1) => this.Registers.PC.Write((ushort)(this.Registers.PC + count));
 
-        public ushort ReadShortAt(ushort address) => (ushort)(this.ReadByteAt((ushort)(address + 1)) << 8 | this.ReadByteAt(address));
+        public ushort ReadShortAt(ushort address)
+        {
+            // Low byte first, as the 6502 does (the order matters for open bus and register side effects).
+            var low = this.ReadByteAt(address);
+            var high = this.ReadByteAt((ushort)(address + 1));
+
+            return (ushort)(high << 8 | low);
+        }
         public ushort ReadNextShort() => this.ReadShortAt(this.Registers.PC);
 
         public byte ReadNextByte(bool isCycle = true) => this.ReadByteAt(this.Registers.PC, isCycle);
@@ -295,6 +404,20 @@ namespace MICE.CPU.MOS6502
                 return this.MemoryMap.ReadByte(address);
             }
 
+            // A DMA can only halt the CPU on a read cycle; it runs first, then the CPU's read happens.
+            if (this.IsDMARequested)
+            {
+                this.RunDMAAt(address);
+            }
+
+            return this.ReadCycle(address);
+        }
+
+        /// <summary>
+        /// Spends a cycle reading memory, without letting a DMA halt the CPU first (used by DMA itself).
+        /// </summary>
+        public byte ReadCycle(ushort address)
+        {
             ++this.CurrentCycle;
 
             this.cycleStart();
@@ -304,7 +427,8 @@ namespace MICE.CPU.MOS6502
             return value;
         }
 
-        public void HandleInterruptRequest(InterruptType interruptType, ushort returnAddress, bool isBreak = false)
+        /// <returns>True if the NMI vector was used (an NMI, or an IRQ/BRK hijacked by an NMI).</returns>
+        public bool HandleInterruptRequest(InterruptType interruptType, ushort returnAddress, bool isBreak = false)
         {
             // Interrupts take up 7 cycles...
             if (isBreak)
@@ -316,11 +440,14 @@ namespace MICE.CPU.MOS6502
             else
             {
                 // Initial fetch of vector...
-                this.CycleFinished();
+                this.DummyReadCycle();
 
                 // Push return address to stack...usually PC.
                 this.StackPushShort(returnAddress);
             }
+
+            // An NMI detected by the poll before the status push takes over an IRQ or BRK sequence (it uses the NMI vector).
+            var isHijackedByNMI = interruptType != InterruptType.NMI && this.NMIHijack?.Invoke() == true;
 
             // Push P to stack. The B flag only exists in this pushed copy (set for BRK/PHP, clear for NMI/IRQ),
             // and bit 5 always reads as set.
@@ -329,13 +456,25 @@ namespace MICE.CPU.MOS6502
 
             this.AreInterruptsDisabled = true;
 
+            if (isHijackedByNMI)
+            {
+                interruptType = InterruptType.NMI;
+            }
+
             // Set PC to Interrupt vector.
             this.Registers.PC.Write(this.ReadShortAt(this.InterruptOffsets[interruptType]));
+
+            // The interrupt sequence doesn't poll for interrupts at its end: the handler's first instruction always runs
+            // first. (A pending NMI is polled again during that instruction; the I flag is set, so IRQs wait.)
+            this.PreviousIRQ = this.CurrentIRQ = false;
+            this.PreviousRunIrq = false;
+
+            return interruptType == InterruptType.NMI;
         }
 
         public void StackPushShort(ushort value)
         {
-            this.CycleFinished();
+            this.DummyReadCycle();
             this.StackPushByte((byte)(value >> 8));
             this.StackPushByte((byte)(value & 0b11111111));
         }
@@ -348,13 +487,13 @@ namespace MICE.CPU.MOS6502
 
         public byte StackPopByte()
         {
-            this.CycleFinished();
+            this.DummyReadCycle();
             return this.stack.PopByte();
         }
 
         public ushort StackPopShort()
         {
-            this.CycleFinished();
+            this.DummyReadCycle();
             var low = this.StackPopByte();
             var high = this.StackPopByte();
 

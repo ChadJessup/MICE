@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Runtime.CompilerServices;
 
 namespace MICE.CPU.MOS6502
@@ -16,7 +16,7 @@ namespace MICE.CPU.MOS6502
             var address = (ushort)(intermediateAddress + CPU.Registers.X);
             address &= 0xFF;
 
-            CPU.CycleFinished();
+            CPU.DummyReadCycle();
             CPU.IncrementPC();
 
             return address;
@@ -29,7 +29,7 @@ namespace MICE.CPU.MOS6502
             var address = (ushort)(intermediateAddress + CPU.Registers.Y);
             address &= 0xFF;
 
-            CPU.CycleFinished();
+            CPU.DummyReadCycle();
             CPU.IncrementPC();
 
             return address;
@@ -85,10 +85,23 @@ namespace MICE.CPU.MOS6502
         /// Indexed addressing: writes and read-modify-writes always spend a cycle fixing up the high byte of the address,
         /// reads only spend it when the index crosses a page.
         /// </summary>
+        /// <summary>
+        /// Gets the address before indexing, for the last indexed instruction (abs,X / abs,Y / (ind),Y).
+        /// The unofficial SHA/SHX/SHY/TAS instructions use its high byte.
+        /// </summary>
+        public static ushort LastBaseAddress { get; private set; }
+
+        /// <summary>
+        /// Gets whether a DMA halted the CPU during the last indexed instruction's dummy read (just before its write).
+        /// </summary>
+        public static bool LastIndexHadDMA { get; private set; }
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static ushort Index(MOS6502 CPU, ushort baseAddress, byte index, bool isWrite)
         {
+            LastBaseAddress = baseAddress;
             var finalAddress = (ushort)(baseAddress + index);
+            var dmaCount = CPU.DMACount;
 
             if (isWrite || (finalAddress & 0xFF00) != (baseAddress & 0xFF00))
             {
@@ -97,6 +110,7 @@ namespace MICE.CPU.MOS6502
                 CPU.ReadByteAt((ushort)((baseAddress & 0xFF00) | (finalAddress & 0x00FF)));
             }
 
+            LastIndexHadDMA = CPU.DMACount != dmaCount;
             return finalAddress;
         }
 
@@ -128,7 +142,7 @@ namespace MICE.CPU.MOS6502
             CPU.IncrementPC();
 
             // Dummy read of the zero page address while X is added.
-            CPU.CycleFinished();
+            CPU.DummyReadCycle();
 
             var intermediateAddress = (byte)(incompleteXAddress + CPU.Registers.X);
 
@@ -166,11 +180,13 @@ namespace MICE.CPU.MOS6502
             {
                 case AddressingModes.Implied:
                     address = 0x0000;
-                    CPU.CycleFinished();
+                    // Dummy read of the next byte in the instruction stream.
+                    CPU.DummyReadCycle(CPU.Registers.PC);
                     break;
                 case AddressingModes.Accumulator:
                     address = 0x0000;
-                    CPU.CycleFinished();
+                    // Dummy read of the next byte in the instruction stream.
+                    CPU.DummyReadCycle(CPU.Registers.PC);
                     break;
                 case AddressingModes.Immediate:
                     address = AddressingMode.GetImmediate(CPU);

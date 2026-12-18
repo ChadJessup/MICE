@@ -149,9 +149,21 @@ namespace MICE.Nintendo.Mappers
         public override void CopyBytes(ushort startAddress, Span<byte> destination, int destinationIndex, int length) => throw new NotImplementedException();
 
         private int loadRegisterWriteCount;
+        private long lastWriteCycle = long.MinValue;
 
         private void HandleLoadRegister(int address, byte value)
         {
+            // MMC1 ignores a write on the cycle right after another write, e.g. the second write of a read-modify-write
+            // instruction like INC $8000.
+            var cycle = this.CPUCycle?.Invoke() ?? long.MinValue;
+            var isConsecutive = cycle != long.MinValue && cycle == this.lastWriteCycle + 1;
+            this.lastWriteCycle = cycle;
+
+            if (isConsecutive)
+            {
+                return;
+            }
+
             if (value.GetBit(7))
             {
                 this.ResetLoadRegister();

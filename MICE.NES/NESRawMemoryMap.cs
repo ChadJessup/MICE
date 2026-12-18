@@ -1,6 +1,7 @@
 ﻿using MICE.Common.Interfaces;
 using MICE.Components.CPU;
 using MICE.Components.Memory;
+using MICE.Nintendo.Components;
 using MICE.Nintendo.Handlers;
 using MICE.Nintendo.Interfaces;
 using MICE.PPU.RicohRP2C02;
@@ -83,10 +84,18 @@ namespace MICE.Nintendo
         private INESInput Controller2;
         private IExternalHandler mapper;
 
-        public NESRawMemoryMap(PPURegisters ppuRegisters, InputHandler inputHandler) : base()
+        private readonly APU apu;
+
+        /// <summary>
+        /// The last value on the CPU data bus. Reads from addresses nothing drives return it ("open bus").
+        /// </summary>
+        private byte dataBus;
+
+        public NESRawMemoryMap(PPURegisters ppuRegisters, InputHandler inputHandler, APU apu) : base()
         {
             this.ppuRegisters = ppuRegisters;
             this.inputHandler = inputHandler;
+            this.apu = apu;
 
             this.inputHandler.ControllerChanged += this.OnControllerChanged;
         }
@@ -94,38 +103,62 @@ namespace MICE.Nintendo
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public byte ReadByte(int index)
         {
+            byte value;
+
             // Internal RAM, mirrored every 2KB up to $1FFF.
             if (index < 0x2000)
             {
-                return this.memory[index & 0x07FF];
+                value = this.memory[index & 0x07FF];
             }
-
-            // Cartridge space ($6000-$FFFF): the most common read after RAM.
-            if (index >= 0x6000)
+            else if (index >= 0x6000)
             {
-                return this.mapper.ReadByte(index);
+                // Cartridge space ($6000-$FFFF): the most common read after RAM.
+                value = this.mapper.ReadByte(index);
             }
-
-            // PPU registers, mirrored every 8 bytes up to $3FFF.
-            if (index < 0x4000)
+            else if (index < 0x4000)
             {
-                return this.ReadPPURegister(index & 0x0007);
+                // PPU registers, mirrored every 8 bytes up to $3FFF.
+                value = this.ReadPPURegister(index & 0x0007);
+            }
+            else
+            {
+                value = this.ReadIORegister(index);
+
+                // $4015 is read inside the 2A03, so the external data bus keeps its old value.
+                if (index == 0x4015)
+                {
+                    return value;
+                }
             }
 
+            this.dataBus = value;
+            return value;
+        }
+
+        private byte ReadIORegister(int index)
+        {
             switch (index)
             {
-                case PPURegisterAddresses.OAMDMA:
-                    return this.ppuRegisters.OAMDMA.Read();
+                case 0x4015:
+                    return this.apu.ReadStatus(this.dataBus);
                 case 0x4016:
-                    return this.Controller1?.ReadByte(index) ?? 0x40;
+                    // Controllers drive the low bits; the rest is open bus.
+                    return (byte)((this.dataBus & 0xE0) | ((this.Controller1?.ReadByte(index) ?? 0) & 0x1F));
                 case 0x4017:
-                    return this.Controller2?.ReadByte(index) ?? 0x40;
+                    return (byte)((this.dataBus & 0xE0) | ((this.Controller2?.ReadByte(index) ?? 0) & 0x1F));
                 default:
-                    // APU and I/O registers ($4000-$401F) aren't emulated yet, and expansion ROM ($4020-$5FFF)
-                    // isn't used by any supported mapper.
-                    return 0x00;
+                    // Write-only APU registers, $4014, and unused space up to $5FFF: open bus.
+                    return this.dataBus;
             }
         }
+
+        /// <summary>
+        /// Reads RAM or cartridge memory without the side effects of a CPU read (for debuggers and test tools).
+        /// </summary>
+        public byte Peek(int index)
+            => index < 0x2000 ? this.memory[index & 0x07FF]
+            : index >= 0x6000 ? this.mapper.ReadByte(index)
+            : (byte)0x00;
 
         private byte ReadPPURegister(int register)
         {
@@ -149,6 +182,8 @@ namespace MICE.Nintendo
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void Write(int index, byte value)
         {
+            this.dataBus = value;
+
             // Internal RAM, mirrored every 2KB up to $1FFF.
             if (index < 0x2000)
             {
@@ -197,8 +232,13 @@ namespace MICE.Nintendo
                     this.Controller2?.Write(index, value);
                     break;
                 default:
-                    // $4017 writes go to the APU frame counter, not to controller 2.
-                    // APU and I/O registers aren't emulated yet, and no supported mapper uses $4020-$5FFF.
+                    // $4000-$4013, $4015 and $4017 (the frame counter, not controller 2) are APU registers.
+                    // Nothing else lives here: no supported mapper uses $4020-$5FFF.
+                    if (index <= 0x4017)
+                    {
+                        this.apu.Write(index, value);
+                    }
+
                     break;
             }
         }

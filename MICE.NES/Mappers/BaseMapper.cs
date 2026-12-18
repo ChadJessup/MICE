@@ -44,6 +44,11 @@ namespace MICE.Nintendo.Mappers
             this.cartridge = cartridge;
         }
 
+        /// <summary>
+        /// Gets or sets a function returning the current CPU cycle, for mappers whose behavior depends on write timing.
+        /// </summary>
+        public System.Func<long>? CPUCycle { get; set; }
+
         public override byte[] GetBytes() => new byte[] { 0x0 };
         public abstract void AddMemorySegment(IMemorySegment memorySegment);
 

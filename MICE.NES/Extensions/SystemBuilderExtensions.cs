@@ -26,6 +26,7 @@ namespace MICE.Components
             collection.TryAddSingleton<SpriteHandler>();
             collection.TryAddSingleton<ScrollHandler>();
             collection.TryAddSingleton<InputHandler>();
+            collection.TryAddSingleton<MICE.Nintendo.Components.APU>();
             collection.TryAddSingleton<PixelMuxer>();
 
 
