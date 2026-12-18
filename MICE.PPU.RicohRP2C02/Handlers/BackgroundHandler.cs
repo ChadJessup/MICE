@@ -1,35 +1,35 @@
-﻿using MICE.Common.Interfaces;
-using MICE.PPU.RicohRP2C02.Components;
+﻿using MICE.PPU.RicohRP2C02.Components;
 using System.Runtime.CompilerServices;
 
 namespace MICE.PPU.RicohRP2C02.Handlers
 {
+    /// <summary>
+    /// The PPU's background pipeline, dot by dot (https://www.nesdev.org/wiki/PPU_rendering):
+    /// every 8 dots it fetches a nametable byte, an attribute byte and the two pattern bytes of the next tile, and two
+    /// 16-bit pattern shift registers plus two 8-bit attribute shift registers (fed from a 2-bit latch) produce one pixel
+    /// per dot. The shift registers only move while rendering is enabled, so they go stale during H-blank and forced blank.
+    /// </summary>
     public class BackgroundHandler
     {
         private readonly PPUInternalRegisters internalRegisters;
         private readonly PaletteHandler paletteHandler;
         private readonly ScrollHandler scrollHandler;
-        private readonly IPPUMemoryMap ppuMemoryMap;
+        private readonly PPURawMemoryMap ppuMemoryMap;
         private readonly PPURegisters registers;
 
-        // Having issues, going to reproduce EmuNES's methods for now then break it down if possible.
-        private ulong tileData;
+        // The tile being fetched.
         private byte nameTableByte;
-        // private byte attributeTableByte;
+        private byte attributeBits;
         private byte lowTileByte;
         private byte highTileByte;
-        //
 
-        private Nametable nameTable0;
-        private Nametable nameTable1;
-        private Nametable nameTable2;
-        private Nametable nameTable3;
-
-        private PatternTable patternTable0;
-        private PatternTable patternTable1;
-
-        public Tile PreviousTile { get; set; }
-        public Tile CurrentTile { get; set; } = new Tile();
+        // The shift registers. Shifting brings a 0 into the low plane and a 1 into the high plane (the serial inputs).
+        private ushort patternLow;
+        private ushort patternHigh;
+        private byte attributeLow;
+        private byte attributeHigh;
+        private bool attributeLatchLow;
+        private bool attributeLatchHigh;
 
         public BackgroundHandler(
             IPPUMemoryMap ppuMemoryMap,
@@ -39,42 +39,10 @@ namespace MICE.PPU.RicohRP2C02.Handlers
             PaletteHandler paletteHandler)
         {
             this.registers = registers;
-            this.ppuMemoryMap = ppuMemoryMap;
+            this.ppuMemoryMap = (PPURawMemoryMap)ppuMemoryMap;
             this.scrollHandler = scrollHandler;
             this.paletteHandler = paletteHandler;
             this.internalRegisters = internalRegisters;
-
-            foreach (var patternTable in this.ppuMemoryMap.GetMemorySegments<PatternTable>())
-            {
-                if (patternTable.Range.Min == 0x0000)
-                {
-                    this.patternTable0 = patternTable;
-                }
-                else if (patternTable.Range.Min == 0x1000)
-                {
-                    this.patternTable1 = patternTable;
-                }
-            }
-
-            foreach (var nameTable in this.ppuMemoryMap.GetMemorySegments<Nametable>())
-            {
-                if (nameTable.Range.Min == 0x2000)
-                {
-                    this.nameTable0 = nameTable;
-                }
-                else if (nameTable.Range.Min == 0x2400)
-                {
-                    this.nameTable1 = nameTable;
-                }
-                else if (nameTable.Range.Min == 0x2800)
-                {
-                    this.nameTable2 = nameTable;
-                }
-                else if (nameTable.Range.Min == 0x2C00)
-                {
-                    this.nameTable3 = nameTable;
-                }
-            }
         }
 
         public int BaseNametableAddress => (this.registers.PPUCTRL.GetBit(0) ? 1 : 0) | (this.registers.PPUCTRL.GetBit(1) ? 1 : 0) << 2;
@@ -97,136 +65,120 @@ namespace MICE.PPU.RicohRP2C02.Handlers
             set => this.registers.PPUCTRL.SetBit(4, value);
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public byte GetBackgroundPixel(int x, int y)
+        /// <summary>
+        /// Gets the last value the background fetches read from PPU memory (what a $2007 read on the same dot picks up).
+        /// </summary>
+        public byte LastFetchedValue { get; private set; }
+
+        /// <summary>
+        /// Address of the nametable byte for the tile v points at.
+        /// </summary>
+        public ushort NametableAddress => (ushort)(0x2000 | (this.internalRegisters.v & 0x0FFF));
+
+        /// <summary>
+        /// Address of the attribute byte for the tile v points at.
+        /// </summary>
+        public ushort AttributeAddress
         {
-            if (x <= 7 && !this.DrawLeft8BackgroundPixels)
+            get
             {
-                // Clipped background pixels are transparent and show the backdrop color.
-                this.CurrentTile.ColorIndex = 0;
-                return this.paletteHandler.UniversalBackgroundColor;
+                var v = this.internalRegisters.v;
+                return (ushort)(0x23C0 | (v & 0x0C00) | ((v >> 4) & 0x38) | ((v >> 2) & 0x07));
             }
-
-            var rawTileData = (uint)(tileData >> 32);
-            uint data = rawTileData >> ((7 - this.scrollHandler.FineXScroll) * 4);
-
-            var tileByte = (byte)(data & 0x0F);
-
-            this.CurrentTile.ColorIndex = tileByte;
-
-            // Transparent background.
-            if (tileByte % 4 == 0)
-            {
-                this.CurrentTile.ColorIndex = 0;
-            }
-
-            this.CurrentTile.TileByte = tileByte;
-
-            var paletteId = this.currentAttribute.GetPaletteOffset();
-
-            this.CurrentTile.PaletteAddress = (ushort)(0x3f00 + 4 * paletteId + this.CurrentTile.ColorIndex);
-
-            return this.paletteHandler.GetBackgroundColor(paletteId, this.CurrentTile.ColorIndex);
         }
 
+        /// <summary>
+        /// One dot of the fetch cadence (dots 1-256 and 321-336): nametable on dot 1 of each 8, attribute on 3,
+        /// pattern low on 5 and pattern high on 7.
+        /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public void NextCycle() => tileData <<= 4;
-
-        private NametableAttribute currentAttribute;
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public void FetchNametableByte()
+        public void Fetch(int cycle)
         {
-            var address = (ushort)(0x2000 | this.internalRegisters.v & 0x0FFF);
+            switch (cycle & 0x07)
+            {
+                case 1:
+                    this.nameTableByte = this.Read(this.NametableAddress);
+                    break;
+                case 3:
+                    {
+                        var v = this.internalRegisters.v;
+                        var shift = ((v >> 4) & 0x04) | (v & 0x02);
+                        this.attributeBits = (byte)((this.Read(this.AttributeAddress) >> shift) & 0x03);
+                        break;
+                    }
 
-            this.nameTableByte = this.ppuMemoryMap.ReadByte(address);
+                case 5:
+                    this.lowTileByte = this.Read(this.PatternAddress);
+                    break;
+                case 7:
+                    this.highTileByte = this.Read((ushort)(this.PatternAddress + 8));
+                    break;
+            }
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public void FetchAttributeByte()
-        {
-            var v = this.internalRegisters.v;
-            var address = (ushort)(0x23C0 | (v & 0x0C00) | ((v >> 4) & 0x38) | ((v >> 2) & 0x07));
+        private ushort PatternAddress
+            => (ushort)((this.IsBackgroundPatternTableAddress1000 ? 0x1000 : 0x0000) + (this.nameTableByte * 16) + this.scrollHandler.vFineYScroll);
 
-            this.currentAttribute.RawByte = this.ppuMemoryMap.ReadByte(address);
-            this.currentAttribute.Address = v;
-        }
+        /// <summary>
+        /// A dummy nametable fetch (dots 337 and 339, and the garbage fetches during sprite loading).
+        /// </summary>
+        public void DummyNametableFetch() => this.Read(this.NametableAddress);
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public void FetchLowBGTile()
-        {
-            var baseAddress = this.IsBackgroundPatternTableAddress1000
-                ? 0x1000
-                : 0x0000;
-
-            ushort address = (ushort)((this.nameTableByte * 16) + this.scrollHandler.vFineYScroll);
-
-            this.lowTileByte = this.IsBackgroundPatternTableAddress1000
-                ? this.patternTable1.ReadByte(baseAddress + address)
-                : this.patternTable0.ReadByte(baseAddress + address);
-        }
+        /// <summary>
+        /// A dummy attribute fetch (the garbage fetches during sprite loading).
+        /// </summary>
+        public void DummyAttributeFetch() => this.Read(this.AttributeAddress);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public void FetchHighBGTile()
+        private byte Read(ushort address)
         {
-            var baseAddress = this.IsBackgroundPatternTableAddress1000
-              ? 0x1000
-              : 0x0000;
-
-            ushort address = (ushort)((this.nameTableByte * 16) + this.scrollHandler.vFineYScroll + 8);
-
-            this.highTileByte = this.IsBackgroundPatternTableAddress1000
-                ? this.patternTable1.ReadByte(baseAddress + address)
-                : this.patternTable0.ReadByte(baseAddress + address);
+            var value = this.ppuMemoryMap.ReadByte(address);
+            this.LastFetchedValue = value;
+            return value;
         }
 
-        // Temp from EmuNES...
+        /// <summary>
+        /// Shifts the shift registers by one (dots 2-257 and 322-337 while rendering).
+        /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public void StoreTileData()
+        public void Shift()
         {
-            uint data = 0;
-            uint attribute = this.currentAttribute.AttributeTableByte;
-            int low = this.lowTileByte;
-            int high = this.highTileByte;
-
-            for (int i = 0; i < 8; i++)
-            {
-                int p1 = (low & 0x80) >> 7;
-                int p2 = (high & 0x80) >> 6;
-
-                low <<= 1;
-                high <<= 1;
-                data <<= 4;
-
-                data |= attribute | (uint)p1 | (uint)p2;
-            }
-
-            this.lowTileByte = (byte)low;
-            this.highTileByte = (byte)high;
-
-            tileData |= (ulong)(data);
+            this.patternLow = (ushort)(this.patternLow << 1);
+            this.patternHigh = (ushort)((this.patternHigh << 1) | 1);
+            this.attributeLow = (byte)((this.attributeLow << 1) | (this.attributeLatchLow ? 1 : 0));
+            this.attributeHigh = (byte)((this.attributeHigh << 1) | (this.attributeLatchHigh ? 1 : 0));
         }
 
-        private byte GetByteFromNameTables(ushort address)
+        /// <summary>
+        /// Loads the fetched tile into the low half of the shift registers (dots 9, 17, ... 257, 329 and 337).
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Reload()
         {
-            if (this.nameTable0.Range.TryGetOffset(address, out int ntoffset0))
+            this.patternLow = (ushort)((this.patternLow & 0xFF00) | this.lowTileByte);
+            this.patternHigh = (ushort)((this.patternHigh & 0xFF00) | this.highTileByte);
+            this.attributeLatchLow = (this.attributeBits & 0x01) != 0;
+            this.attributeLatchHigh = (this.attributeBits & 0x02) != 0;
+        }
+
+        /// <summary>
+        /// Gets the background pixel at the current dot as a 4-bit palette index (palette * 4 + color), 0 if transparent.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public byte GetPixelIndex()
+        {
+            var fineX = this.scrollHandler.FineXScroll;
+            var bit = 15 - fineX;
+            var color = ((this.patternLow >> bit) & 1) | (((this.patternHigh >> bit) & 1) << 1);
+            if (color == 0)
             {
-                return this.nameTable0.Data[ntoffset0];
-            }
-            else if (this.nameTable1.Range.TryGetOffset(address, out int ntoffset1))
-            {
-                return this.nameTable1.Data[ntoffset1];
-            }
-            else if (this.nameTable2.Range.TryGetOffset(address, out int ntoffset2))
-            {
-                return this.nameTable2.Data[ntoffset2];
-            }
-            else if (this.nameTable3.Range.TryGetOffset(address, out int ntoffset3))
-            {
-                return this.nameTable3.Data[ntoffset3];
+                return 0;
             }
 
-            return 0x0;
+            var attributeBit = 7 - fineX;
+            var palette = ((this.attributeLow >> attributeBit) & 1) | (((this.attributeHigh >> attributeBit) & 1) << 1);
+
+            return (byte)((palette << 2) | color);
         }
     }
 }

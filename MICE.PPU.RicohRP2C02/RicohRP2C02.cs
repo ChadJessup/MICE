@@ -33,6 +33,7 @@ namespace MICE.PPU.RicohRP2C02
 
             this.Registers = registers;
             this.MemoryMap = (PPURawMemoryMap)memoryMap;
+            this.rawMemoryMap = (PPURawMemoryMap)memoryMap;
             this.ScrollHandler = scrollHandler;
 
             this.PaletteHandler = paletteHandler;
@@ -216,15 +217,21 @@ namespace MICE.PPU.RicohRP2C02
 
         public bool ShouldSetVBlank => this.IsPostRenderLine && this.Cycle == 1;
 
+        /// <summary>
+        /// Runs one PPU dot. The order within a dot follows the hardware: background shift registers shift (dots 2-257,
+        /// 322-337) and reload (dots 9, 17, ... 257, 329, 337), the pixel is output (dots 1-256), then this dot's memory
+        /// fetches and sprite evaluation happen. Scroll increments and copies use whether rendering was enabled on the
+        /// previous dot, as the hardware's internal rendering signal lags a $2001 write by a dot.
+        /// </summary>
         public int Step()
         {
             this.dotCount++;
 
-            // A scanline is 341 dots (0-340).
-            if (++this.Cycle > 340)
+            // A scanline is 341 dots (0-340); odd frames with rendering enabled skip the pre-render line's last dot.
+            if (++this.Cycle > 340 || this.skipDot)
             {
+                this.skipDot = false;
                 this.ScanLine++;
-
                 this.Cycle = 0;
 
                 if (this.ScanLine == 240)
@@ -235,15 +242,21 @@ namespace MICE.PPU.RicohRP2C02
                 {
                     this.ScanLine = -1;
                 }
-                else if (this.ScanLine == 0 && this.FrameNumber % 2 != 0 && this.IsRenderingEnabled)
-                {
-                    // Odd frames with rendering enabled are one dot shorter.
-                    this.Cycle = 1;
-                }
+            }
+
+            // A $2007 read fills the read buffer 2 dots after the CPU's read.
+            if (this.dotCount == this.pendingReadBufferDot)
+            {
+                this.MemoryMap.ReadBuffer = this.IsRenderingEnabled && this.ScanLine < 240
+                    ? this.BackgroundHandler.LastFetchedValue
+                    : this.MemoryMap.ReadByte(this.pendingReadBufferAddress);
             }
 
             var cycle = this.Cycle;
             var scanLine = this.ScanLine;
+            var isRendering = this.IsRenderingEnabled;
+            var wasRendering = this.wasRenderingEnabled;
+            this.wasRenderingEnabled = isRendering;
 
             // Post-render line and vertical blank (240-260).
             if (scanLine >= 240)
@@ -256,93 +269,156 @@ namespace MICE.PPU.RicohRP2C02
                 return 0;
             }
 
-            // Pre-render (-1) and visible (0-239) lines.
-            var isRenderingEnabled = this.IsRenderingEnabled;
-
-            if (scanLine >= 0)
-            {
-                if (cycle >= 1 && cycle <= 256)
-                {
-                    if (isRenderingEnabled)
-                    {
-                        this.DrawPixel(cycle - 1, scanLine);
-                    }
-                    else
-                    {
-                        this.DrawBackdrop(cycle - 1, scanLine);
-                    }
-
-                    if (cycle == 64)
-                    {
-                        this.SecondaryOAM.Data.Clear(0xFF);
-                    }
-                    else if (cycle >= 65)
-                    {
-                        // Sprite evaluation reads OAM on odd dots 65-255; it's what sets the overflow flag.
-                        if (cycle == 65)
-                        {
-                            this.SpriteHandler.StartOverflowEvaluation();
-                        }
-
-                        if ((cycle & 1) == 1 && isRenderingEnabled)
-                        {
-                            this.SpriteHandler.StepOverflowEvaluation(this.PrimaryOAM, scanLine);
-                        }
-                    }
-                }
-                else if (cycle == 257)
-                {
-                    // Sprites are evaluated at the end of a line for the next line,
-                    // which is why sprites appear one line below their OAM Y coordinate.
-                    if (isRenderingEnabled)
-                    {
-                        this.SpriteHandler.EvaluateSpritesOnScanline(this.PrimaryOAM, scanLine, cycle);
-                    }
-                    else
-                    {
-                        this.SpriteHandler.ClearSprites();
-                    }
-                }
-            }
-            else if (cycle == 1)
+            if (scanLine == -1 && cycle == 1)
             {
                 this.IsVBlank = false;
                 this.SpriteHandler.WasSprite0Hit = false;
                 this.SpriteHandler.WasSpriteOverflow = false;
             }
 
-            if (!isRenderingEnabled)
+            // Dot 0 is idle.
+            if (cycle == 0)
             {
                 return 0;
             }
 
-            // OAMADDR is reset during sprite tile loading, but only while rendering.
-            if (cycle >= 257 && cycle <= 320)
+            var background = this.BackgroundHandler;
+
+            if (cycle <= 256)
             {
-                this.Registers.OAMADDR.WriteInternal(0);
+                if (isRendering)
+                {
+                    if (cycle >= 2)
+                    {
+                        background.Shift();
+                    }
+
+                    if (cycle >= 9 && (cycle & 0x07) == 1)
+                    {
+                        background.Reload();
+                    }
+                }
+
+                if (scanLine >= 0)
+                {
+                    this.DrawPixel(cycle - 1, scanLine, isRendering);
+                }
+
+                if (isRendering)
+                {
+                    background.Fetch(cycle);
+
+                    if (scanLine >= 0)
+                    {
+                        this.SpriteHandler.Evaluate(this.PrimaryOAM, this.SecondaryOAM, scanLine, cycle);
+                    }
+                }
+
+                if (wasRendering && (cycle & 0x07) == 0)
+                {
+                    this.ScrollHandler.IncrementCoarseX();
+
+                    if (cycle == 256)
+                    {
+                        this.ScrollHandler.IncrementCoarseY();
+                    }
+                }
+
+                return 0;
             }
 
-            if ((cycle >= 1 && cycle <= 256) || (cycle >= 321 && cycle <= 336))
+            if (cycle <= 320)
             {
-                this.Fetch();
+                if (cycle == 257)
+                {
+                    if (isRendering)
+                    {
+                        background.Shift();
+                        background.Reload();
+                    }
 
-                if ((cycle & 0x07) == 0)
+                    if (wasRendering)
+                    {
+                        this.ScrollHandler.CopyHorizontalBits();
+                    }
+                }
+
+                if (isRendering)
+                {
+                    // OAMADDR is reset during sprite tile loading.
+                    this.Registers.OAMADDR.WriteInternal(0);
+
+                    // Each sprite slot takes 8 dots: garbage nametable and attribute fetches, then its pattern.
+                    switch ((cycle - 257) & 0x07)
+                    {
+                        case 0:
+                            background.DummyNametableFetch();
+                            break;
+                        case 2:
+                            background.DummyAttributeFetch();
+                            break;
+                    }
+
+                    this.SpriteHandler.FetchStep(this.SecondaryOAM, scanLine, cycle);
+                }
+
+                if (scanLine == -1 && wasRendering && cycle >= 280 && cycle <= 304)
+                {
+                    this.ScrollHandler.CopyVerticalBits();
+                }
+
+                return 0;
+            }
+
+            if (cycle <= 336)
+            {
+                if (isRendering)
+                {
+                    this.SpriteHandler.IdleStep(this.SecondaryOAM, cycle);
+
+                    if (cycle >= 322)
+                    {
+                        background.Shift();
+                    }
+
+                    if (cycle == 329)
+                    {
+                        background.Reload();
+                    }
+
+                    background.Fetch(cycle);
+                }
+
+                if (wasRendering && (cycle == 328 || cycle == 336))
                 {
                     this.ScrollHandler.IncrementCoarseX();
                 }
+
+                return 0;
             }
 
-            if (cycle == 256)
+            if (!isRendering)
             {
-                this.ScrollHandler.IncrementCoarseY();
+                return 0;
             }
-            else if (cycle == 257)
+
+            this.SpriteHandler.IdleStep(this.SecondaryOAM, cycle);
+
+            if (cycle == 337)
             {
-                this.ScrollHandler.CopyHorizontalBits();
+                background.Shift();
+                background.Reload();
+                background.DummyNametableFetch();
             }
-            else if (scanLine == -1 && cycle >= 280 && cycle <= 304)
+            else if (cycle == 339)
             {
-                this.ScrollHandler.CopyVerticalBits();
+                background.DummyNametableFetch();
+                this.SpriteHandler.StartCounting();
+
+                if (scanLine == -1 && this.FrameNumber % 2 != 0)
+                {
+                    this.skipDot = true;
+                }
             }
 
             return 0;
@@ -388,14 +464,14 @@ namespace MICE.PPU.RicohRP2C02
 
                 // Reads refresh the I/O latch too; palette reads only drive the low 6 bits.
                 this.RefreshLatch(value, this.lastPPUDATAReadWasPalette ? (byte)0x3F : (byte)0xFF);
-                this.InternalRegisters.v += (ushort)this.VRAMAddressIncrement;
+                this.IncrementVRAMAddress();
             };
             this.Registers.PPUDATA.AfterWriteAction = (_, value) =>
             {
                 this.RegisterLatch = value;
 
                 this.MemoryMap.Write(this.InternalRegisters.v, value);
-                this.InternalRegisters.v += (ushort)this.VRAMAddressIncrement;
+                this.IncrementVRAMAddress();
             };
 
             this.Registers.PPUDATA.ReadByteInsteadAction = (_, value) =>
@@ -423,10 +499,12 @@ namespace MICE.PPU.RicohRP2C02
                 }
 
                 this.lastPPUDATAReadWasPalette = false;
-                var temp = this.MemoryMap.ReadBuffer;
-                this.MemoryMap.ReadBuffer = this.MemoryMap.ReadByte(this.InternalRegisters.v);
 
-                return temp;
+                // The read returns the buffer; the buffer itself is refilled 2 dots later (see Step).
+                this.pendingReadBufferDot = this.dotCount + 2;
+                this.pendingReadBufferAddress = this.InternalRegisters.v;
+
+                return this.MemoryMap.ReadBuffer;
             };
 
 
@@ -474,11 +552,7 @@ namespace MICE.PPU.RicohRP2C02
             this.Registers.OAMADDR.ReadByteInsteadAction = (_, value) => this.RegisterLatch;
             this.Registers.OAMADDR.AfterWriteAction = (_, value) => this.RegisterLatch = value;
 
-            // While rendering, dots 1-64 of a visible line clear secondary OAM, and $2004 reads return $FF.
-            this.Registers.OAMDATA.ReadByteInsteadAction = (_, value) =>
-                this.IsRenderingEnabled && this.ScanLine >= 0 && this.ScanLine < 240 && this.Cycle >= 1 && this.Cycle <= 64
-                    ? (byte)0xFF
-                    : this.PrimaryOAM[this.Registers.OAMADDR.ReadInternal()];
+            this.Registers.OAMDATA.ReadByteInsteadAction = (_, value) => this.ReadOAMData();
             this.Registers.OAMDATA.AfterReadAction = (_, value) => this.RegisterLatch = value;
             this.Registers.OAMDATA.AfterWriteAction = (_, value) =>
             {
@@ -486,11 +560,11 @@ namespace MICE.PPU.RicohRP2C02
 
                 byte oamADDR = this.Registers.OAMADDR.ReadInternal();
 
-                // While rendering (pre-render and visible lines) a $2004 write doesn't reach OAM; it only bumps the
-                // high 6 bits of OAMADDR.
+                // While rendering (pre-render and visible lines) a $2004 write doesn't reach OAM; it only bumps
+                // OAMADDR to the next sprite (+4, then AND $FC).
                 if (this.IsRenderingEnabled && this.ScanLine < 240)
                 {
-                    this.Registers.OAMADDR.WriteInternal((byte)(oamADDR + 4));
+                    this.Registers.OAMADDR.WriteInternal((byte)((oamADDR + 4) & 0xFC));
                     return;
                 }
 
@@ -547,53 +621,51 @@ namespace MICE.PPU.RicohRP2C02
             0x09, 0x01, 0x34, 0x03, 0x00, 0x04, 0x00, 0x14, 0x08, 0x3A, 0x00, 0x02, 0x00, 0x20, 0x2C, 0x08,
         };
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private void DrawPixel(int x, int y)
-        {
-            var backgroundPixel = BackgroundHandler.GetBackgroundPixel(x, y);
-            (byte spritePixel, Sprite sprite) drawnSprite = SpriteHandler.GetSpritePixel(x, y, this.PrimaryOAM);
-
-            byte muxedPixel = PixelMuxer.MuxPixel(drawnSprite, backgroundPixel, BackgroundHandler.CurrentTile);
-
-            this.ScreenData[(y * Constants.NTSCWidth) + x] = this.ApplyGrayScale(muxedPixel);
-
-            this.HandleSprite0Hit(x, y, drawnSprite);
-        }
-
         /// <summary>
-        /// With rendering disabled the PPU outputs the backdrop color (palette entry $3F00).
+        /// Outputs one pixel and clocks the sprite slots (dots 1-256 of visible lines).
         /// </summary>
-        private void DrawBackdrop(int x, int y)
-            => this.ScreenData[(y * Constants.NTSCWidth) + x] = this.ApplyGrayScale(this.PaletteHandler.UniversalBackgroundColor);
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void DrawPixel(int x, int y, bool isRendering)
+        {
+            var mask = this.Registers.PPUMASK.ReadInternal();
+            var showBackground = (mask & 0x08) != 0 && (x >= 8 || (mask & 0x02) != 0);
+            var showSprites = (mask & 0x10) != 0 && (x >= 8 || (mask & 0x04) != 0);
+
+            byte backgroundIndex = isRendering && showBackground ? this.BackgroundHandler.GetPixelIndex() : (byte)0;
+
+            this.SpriteHandler.ClockPixel(isRendering, out var spriteIndex, out var isBehindBackground, out var isSpriteZero);
+            if (!showSprites)
+            {
+                spriteIndex = 0;
+            }
+
+            // Sprite 0 hit: opaque sprite 0 over an opaque background pixel, both layers shown there, never at x=255.
+            if (isSpriteZero && spriteIndex != 0 && backgroundIndex != 0 && x != 255 && !this.SpriteHandler.WasSprite0Hit)
+            {
+                this.SpriteHandler.WasSprite0Hit = true;
+            }
+
+            int paletteAddress;
+            if (isRendering)
+            {
+                var index = spriteIndex != 0 && (backgroundIndex == 0 || !isBehindBackground) ? spriteIndex : backgroundIndex;
+                paletteAddress = 0x3F00 | index;
+            }
+            else
+            {
+                // With rendering off the PPU shows the backdrop, or the palette entry v points at if v is in palette RAM.
+                var v = this.InternalRegisters.v & 0x3FFF;
+                paletteAddress = v >= 0x3F00 ? v : 0x3F00;
+            }
+
+            var color = (byte)(this.rawMemoryMap.ReadPalette(paletteAddress) & 0x3F);
+            this.ScreenData[(y * Constants.NTSCWidth) + x] = this.ApplyGrayScale(color);
+        }
 
         // PPUMASK bit 0: grayscale keeps only the brightness column of the palette.
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private byte ApplyGrayScale(byte color)
             => (this.Registers.PPUMASK.ReadInternal() & 0x01) != 0 ? (byte)(color & 0x30) : color;
-
-        private void Fetch()
-        {
-            this.BackgroundHandler.NextCycle();
-
-            switch (this.Cycle % 8)
-            {
-                case 1:
-                    this.BackgroundHandler.FetchNametableByte();
-                    break;
-                case 3:
-                    this.BackgroundHandler.FetchAttributeByte();
-                    break;
-                case 5:
-                    this.BackgroundHandler.FetchLowBGTile();
-                    break;
-                case 7:
-                    this.BackgroundHandler.FetchHighBGTile();
-                    break;
-                case 0:
-                    this.BackgroundHandler.StoreTileData();
-                    break;
-            }
-        }
 
         /// <summary>
         /// Writes a byte of OAM. Bits 2-4 of a sprite's attribute byte don't exist in OAM and read back as 0.
@@ -601,7 +673,47 @@ namespace MICE.PPU.RicohRP2C02
         public void WriteOAM(byte address, byte value)
             => this.PrimaryOAM[address] = (address & 0x03) == 0x02 ? (byte)(value & 0xE3) : value;
 
+        /// <summary>
+        /// $2007 accesses move v on by 1 or 32, except while rendering (pre-render and visible lines), when the PPU's own
+        /// scroll counters do it instead: a coarse X and a fine Y increment.
+        /// </summary>
+        private void IncrementVRAMAddress()
+        {
+            if (this.IsRenderingEnabled && this.ScanLine < 240)
+            {
+                this.ScrollHandler.IncrementCoarseX();
+                this.ScrollHandler.IncrementCoarseY();
+            }
+            else
+            {
+                this.InternalRegisters.v = (ushort)((this.InternalRegisters.v + (ushort)this.VRAMAddressIncrement) & 0x7FFF);
+            }
+        }
+
+        /// <summary>
+        /// Reads $2004. While rendering, the value comes from the sprite pipeline: $FF while secondary OAM is cleared
+        /// (dots 1-64), OAM at the evaluation's address on dots 65-256, and the OAM2 byte being read on dots 257-340.
+        /// </summary>
+        private byte ReadOAMData()
+        {
+            if (this.IsRenderingEnabled && this.ScanLine < 240)
+            {
+                var cycle = this.Cycle;
+                if ((this.ScanLine >= 0 && cycle >= 1 && cycle <= 64) || cycle >= 257)
+                {
+                    return this.SpriteHandler.OAMCopyBuffer;
+                }
+            }
+
+            return this.PrimaryOAM[this.Registers.OAMADDR.ReadInternal()];
+        }
+
+        private readonly PPURawMemoryMap rawMemoryMap;
         private bool preventVBlank;
+        private bool skipDot;
+        private bool wasRenderingEnabled;
+        private long pendingReadBufferDot = -1;
+        private int pendingReadBufferAddress;
         private long dotCount;
         private long lastPPUDATAReadDot = long.MinValue / 2;
         private bool wasPPUDATAReadIgnored;
@@ -620,38 +732,6 @@ namespace MICE.PPU.RicohRP2C02
 
             // Raises the NMI line if NMI is enabled.
             this.IsVBlank = true;
-        }
-
-        private void HandleSprite0Hit(int x, int y, (byte spritePixel, Sprite sprite) drawnSprite)
-        {
-            // Sprite 0 hit: an opaque pixel of sprite 0 over an opaque background pixel, never at x=255,
-            // only with both layers shown, and not in the left 8 pixels if either layer is clipped there.
-            if (this.SpriteHandler.WasSprite0Hit || x == 255)
-            {
-                return;
-            }
-
-            if (drawnSprite.sprite == null || !drawnSprite.sprite.IsSpriteZero)
-            {
-                return;
-            }
-
-            if (!this.BackgroundHandler.ShowBackground || !this.SpriteHandler.ShowSprites)
-            {
-                return;
-            }
-
-            if (x <= 7 && (!this.BackgroundHandler.DrawLeft8BackgroundPixels || !this.SpriteHandler.DrawLeft8SpritePixels))
-            {
-                return;
-            }
-
-            if (this.BackgroundHandler.CurrentTile.IsTransparentPixel)
-            {
-                return;
-            }
-
-            this.SpriteHandler.WasSprite0Hit = true;
         }
 
         private void UpdatePPUAddress(byte value)
