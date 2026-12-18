@@ -1,0 +1,156 @@
+html, body {
+    margin: 0;
+    height: 100%;
+    background: #111;
+    color: #ddd;
+    font-family: "Segoe UI", system-ui, sans-serif;
+    font-size: 14px;
+}
+
+#app {
+    height: 100%;
+}
+
+.mice {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+}
+
+.toolbar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px;
+    background: #1d1d1d;
+    border-bottom: 1px solid #333;
+    flex-wrap: wrap;
+}
+
+.toolbar .spacer {
+    flex: 1;
+}
+
+.button {
+    background: #2c2c2c;
+    color: #ddd;
+    border: 1px solid #444;
+    border-radius: 4px;
+    padding: 4px 10px;
+    font: inherit;
+    cursor: pointer;
+}
+
+.button:hover:not(:disabled) {
+    background: #383838;
+}
+
+.button:disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+
+.button.primary {
+    background: #2b4a7a;
+    border-color: #3d63a0;
+}
+
+.button input[type=file] {
+    display: none;
+}
+
+.toggle {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    user-select: none;
+}
+
+/* The screen fills the rest of the page (or the whole monitor in fullscreen); mice.js sizes the canvas in it. */
+.screen {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #000;
+    overflow: hidden;
+}
+
+.screen:fullscreen {
+    width: 100vw;
+    height: 100vh;
+}
+
+#screen {
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+    background: #000;
+}
+
+.hint, .error {
+    position: absolute;
+    text-align: center;
+    color: #999;
+}
+
+.error {
+    bottom: 12px;
+    color: #f88;
+}
+
+#blazor-error-ui {
+    display: none;
+    position: fixed;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    padding: 8px 12px;
+    background: #612;
+    color: #fff;
+}
+
+#blazor-error-ui .dismiss {
+    float: right;
+    cursor: pointer;
+}
+
+.loading-progress {
+    position: absolute;
+    display: block;
+    width: 8rem;
+    height: 8rem;
+    inset: 20vh 0 auto 0;
+    margin: 0 auto;
+}
+
+.loading-progress circle {
+    fill: none;
+    stroke: #333;
+    stroke-width: 0.6rem;
+    transform-origin: 50% 50%;
+    transform: rotate(-90deg);
+}
+
+.loading-progress circle:last-child {
+    stroke: #3d63a0;
+    stroke-dasharray: calc(3.141 * var(--blazor-load-percentage, 0%) * 0.8), 500%;
+    transition: stroke-dasharray 0.05s ease-in-out;
+}
+
+.loading-progress-text {
+    position: absolute;
+    text-align: center;
+    inset: calc(20vh + 3.25rem) 0 auto 0.2rem;
+}
+
+.loading-progress-text:after {
+    content: var(--blazor-load-percentage-text, "Loading");
+}
+
+.status {
+    color: #8a8;
+    font-variant-numeric: tabular-nums;
+    margin-right: 8px;
+}

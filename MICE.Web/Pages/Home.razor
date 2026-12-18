@@ -1,0 +1,92 @@
+@page "/"
+@using System.Runtime.InteropServices.JavaScript
+@using System.Runtime.Versioning
+@attribute [SupportedOSPlatform("browser")]
+
+<PageTitle>@(romName == null ? "MICE" : $"MICE - {romName}")</PageTitle>
+
+<div class="mice">
+    <nav class="toolbar">
+        <label class="button primary">
+            Open ROM…
+            <InputFile OnChange="LoadRomAsync" accept=".nes" />
+        </label>
+        <button class="button" disabled="@(!Emulator.IsPoweredOn)" @onclick="TogglePause">@(paused ? "Resume" : "Pause")</button>
+        <button class="button" disabled="@(!Emulator.IsPoweredOn)" @onclick="Emulator.SoftReset">Reset</button>
+        <button class="button" disabled="@(!Emulator.IsPoweredOn)" @onclick="Emulator.HardReset">Hard Reset</button>
+        <button class="button" disabled="@(!Emulator.IsPoweredOn)" @onclick="PowerOff">Power Off</button>
+        <span class="spacer"></span>
+        <span id="status" class="status"></span>
+        <label class="toggle"><input type="checkbox" @bind="integerScaling" @bind:after="ApplyIntegerScaling" /> Integer scaling</label>
+        <label class="toggle"><input type="checkbox" @bind="muted" @bind:after="ApplyMute" /> Mute</label>
+        <button class="button" @onclick="Emulator.ToggleFullscreen">Fullscreen</button>
+    </nav>
+
+    <main class="screen">
+        <canvas id="screen" width="256" height="240"></canvas>
+        @if (romName == null)
+        {
+            <div class="hint">
+                <p>Open a .nes ROM to start.</p>
+                <p>Arrows move, X = A, Z = B, Enter = Start, Tab = Select. Gamepads work too.</p>
+            </div>
+        }
+        @if (error != null)
+        {
+            <div class="error">@error</div>
+        }
+    </main>
+</div>
+
+@code {
+    private string? romName;
+    private string? error;
+    private bool paused;
+    private bool muted;
+    private bool integerScaling;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            await JSHost.ImportAsync("mice", "../js/mice.js");
+            await Emulator.Init("screen");
+        }
+    }
+
+    private async Task LoadRomAsync(InputFileChangeEventArgs e)
+    {
+        error = null;
+        try
+        {
+            using var stream = e.File.OpenReadStream(maxAllowedSize: 8 * 1024 * 1024);
+            using var memory = new MemoryStream();
+            await stream.CopyToAsync(memory);
+
+            Emulator.Load(memory.ToArray(), e.File.Name);
+            romName = Path.GetFileNameWithoutExtension(e.File.Name);
+            paused = false;
+        }
+        catch (Exception ex)
+        {
+            error = $"Couldn't load {e.File.Name}: {ex.Message}";
+        }
+    }
+
+    private void TogglePause()
+    {
+        paused = !paused;
+        Emulator.SetRunning(!paused);
+    }
+
+    private void PowerOff()
+    {
+        Emulator.PowerOff();
+        paused = false;
+        romName = null;
+    }
+
+    private void ApplyMute() => Emulator.SetMuted(muted);
+
+    private void ApplyIntegerScaling() => Emulator.SetIntegerScaling(integerScaling);
+}
