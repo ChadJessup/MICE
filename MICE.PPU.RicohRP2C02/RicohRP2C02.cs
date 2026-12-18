@@ -220,15 +220,16 @@ namespace MICE.PPU.RicohRP2C02
         /// <summary>
         /// Runs one PPU dot. The order within a dot follows the hardware: background shift registers shift (dots 2-257,
         /// 322-337) and reload (dots 9, 17, ... 257, 329, 337), the pixel is output (dots 1-256), then this dot's memory
-        /// fetches and sprite evaluation happen. Scroll increments and copies use whether rendering was enabled on the
-        /// previous dot, as the hardware's internal rendering signal lags a $2001 write by a dot.
+        /// fetches and sprite evaluation happen. Rendering being enabled or disabled by a $2001 write only reaches the
+        /// PPU's internal rendering signal 2 dots after the write.
         /// </summary>
         public int Step()
         {
             this.dotCount++;
 
-            // A scanline is 341 dots (0-340); odd frames with rendering enabled skip the pre-render line's last dot.
-            if (++this.Cycle > 340 || this.skipDot)
+            // A scanline is 341 dots (0-340); on odd frames, if rendering is enabled on dot 339 of the pre-render line,
+            // dot 340 is skipped.
+            if (++this.Cycle > 340 || (this.Cycle == 340 && this.skipDot))
             {
                 this.skipDot = false;
                 this.ScanLine++;
@@ -254,9 +255,17 @@ namespace MICE.PPU.RicohRP2C02
 
             var cycle = this.Cycle;
             var scanLine = this.ScanLine;
-            var isRendering = this.IsRenderingEnabled;
-            var wasRendering = this.wasRenderingEnabled;
-            this.wasRenderingEnabled = isRendering;
+            if (this.dotCount >= this.maskApplyDot)
+            {
+                this.renderingEnabled = this.pendingRenderingEnabled;
+            }
+
+            var isRendering = this.renderingEnabled;
+
+            if (scanLine == -1 && cycle == 339)
+            {
+                this.skipDot = isRendering && this.FrameNumber % 2 != 0;
+            }
 
             // Post-render line and vertical blank (240-260).
             if (scanLine >= 240)
@@ -314,7 +323,7 @@ namespace MICE.PPU.RicohRP2C02
                     }
                 }
 
-                if (wasRendering && (cycle & 0x07) == 0)
+                if (isRendering && (cycle & 0x07) == 0)
                 {
                     this.ScrollHandler.IncrementCoarseX();
 
@@ -337,7 +346,7 @@ namespace MICE.PPU.RicohRP2C02
                         background.Reload();
                     }
 
-                    if (wasRendering)
+                    if (isRendering)
                     {
                         this.ScrollHandler.CopyHorizontalBits();
                     }
@@ -362,7 +371,7 @@ namespace MICE.PPU.RicohRP2C02
                     this.SpriteHandler.FetchStep(this.SecondaryOAM, scanLine, cycle);
                 }
 
-                if (scanLine == -1 && wasRendering && cycle >= 280 && cycle <= 304)
+                if (scanLine == -1 && isRendering && cycle >= 280 && cycle <= 304)
                 {
                     this.ScrollHandler.CopyVerticalBits();
                 }
@@ -389,7 +398,7 @@ namespace MICE.PPU.RicohRP2C02
                     background.Fetch(cycle);
                 }
 
-                if (wasRendering && (cycle == 328 || cycle == 336))
+                if (isRendering && (cycle == 328 || cycle == 336))
                 {
                     this.ScrollHandler.IncrementCoarseX();
                 }
@@ -414,11 +423,6 @@ namespace MICE.PPU.RicohRP2C02
             {
                 background.DummyNametableFetch();
                 this.SpriteHandler.StartCounting();
-
-                if (scanLine == -1 && this.FrameNumber % 2 != 0)
-                {
-                    this.skipDot = true;
-                }
             }
 
             return 0;
@@ -435,7 +439,12 @@ namespace MICE.PPU.RicohRP2C02
 
 
             this.Registers.PPUMASK.ReadByteInsteadAction = (_, value) => this.RegisterLatch;
-            this.Registers.PPUMASK.AfterWriteAction = (address, value) => this.RegisterLatch = value;
+            this.Registers.PPUMASK.AfterWriteAction = (address, value) =>
+            {
+                this.RegisterLatch = value;
+                this.pendingRenderingEnabled = (value & 0x18) != 0;
+                this.maskApplyDot = this.dotCount + MaskWriteDelay;
+            };
 
 
             this.Registers.PPUSCROLL.ReadByteInsteadAction = (_, value) => this.RegisterLatch;
@@ -711,7 +720,16 @@ namespace MICE.PPU.RicohRP2C02
         private readonly PPURawMemoryMap rawMemoryMap;
         private bool preventVBlank;
         private bool skipDot;
-        private bool wasRenderingEnabled;
+        private bool renderingEnabled;
+        private bool pendingRenderingEnabled;
+        private long maskApplyDot = long.MaxValue;
+
+        /// <summary>
+        /// Dots between a $2001 write and rendering being enabled or disabled inside the PPU (2 is the shortest delay
+        /// measured on hardware; it puts the odd-frame skip where blargg's even/odd timing test expects it).
+        /// </summary>
+        private const int MaskWriteDelay = 2;
+
         private long pendingReadBufferDot = -1;
         private int pendingReadBufferAddress;
         private long dotCount;
