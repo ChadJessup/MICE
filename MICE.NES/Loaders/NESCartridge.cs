@@ -22,6 +22,7 @@ namespace MICE.Nintendo.Loaders
                 [MemoryMapperIds.UNROM] = (cartridge, id) => new UNROM(cartridge, id),
                 [MemoryMapperIds.CNROM] = (cartridge, id) => new CNROM(cartridge, id),
                 [MemoryMapperIds.MMC3] = (cartridge, id) => new MMC3(cartridge, id),
+                [MemoryMapperIds.AOROM] = (cartridge, id) => new AxROM(cartridge, id),
                 [MemoryMapperIds.GNROM] = (cartridge, id) => new GNROM(cartridge, id),
             };
         }
