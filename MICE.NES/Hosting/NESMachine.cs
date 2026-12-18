@@ -111,9 +111,20 @@ namespace MICE.Nintendo.Hosting
         }
 
         /// <summary>
-        /// Restarts the cartridge (a power cycle; battery-backed RAM is kept).
+        /// Presses the reset button: the CPU restarts from the reset vector, RAM is kept.
         /// </summary>
-        public void Reset()
+        public void SoftReset()
+        {
+            if (this.IsPoweredOn)
+            {
+                this.NES.SoftReset();
+            }
+        }
+
+        /// <summary>
+        /// Power-cycles the console (battery-backed RAM is kept).
+        /// </summary>
+        public void HardReset()
         {
             this.PowerOff();
             this.PowerOn();

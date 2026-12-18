@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>MICE.SDL</AssemblyName>
+    <RootNamespace>MICE.SDL</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="ppy.SDL3-CS" Version="2026.1217.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\MICE.NES\MICE.Nintendo.csproj" />
+  </ItemGroup>
+
+</Project>
