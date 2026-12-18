@@ -733,7 +733,17 @@ namespace MICE.CPU.MOS6502
             CPU.IsOverflowed = ((CPU.IsCarry ? 0x01 : 0x00) ^ ((CPU.Registers.A >> 5) & 0x01)) != 0;
         }
 
-        [MOS6502Opcode(0xAB, "LAX", AddressingModes.Immediate, timing: 2, length: 2, unofficial: true)]
+        // LXA (aka immediate LAX, ATX, OAL) is unstable like ANE: A is ORed with a chip-dependent "magic" constant before
+        // the AND, and the result goes to both A and X. $EE, as for ANE, is what the single-step tests expect.
+        [MOS6502Opcode(0xAB, "LXA", AddressingModes.Immediate, timing: 2, length: 2, unofficial: true)]
+        public void LXA(OpcodeContainer container, ushort address)
+        {
+            var value = (byte)((CPU.Registers.A | 0xEE) & CPU.ReadByteAt(address));
+
+            this.WriteByteToRegister(CPU.Registers.A, value, S: true, Z: true);
+            this.WriteByteToRegister(CPU.Registers.X, value, S: true, Z: true);
+        }
+
         [MOS6502Opcode(0xA7, "LAX", AddressingModes.ZeroPage, timing: 3, length: 2, unofficial: true)]
         [MOS6502Opcode(0xB7, "LAX", AddressingModes.ZeroPageY, timing: 4, length: 2, unofficial: true)]
         [MOS6502Opcode(0xAF, "LAX", AddressingModes.Absolute, timing: 4, length: 3, unofficial: true)]
@@ -969,7 +979,7 @@ namespace MICE.CPU.MOS6502
             this.WriteByteToRegister(CPU.Registers.A, (byte)((CPU.Registers.A | 0xEE) & CPU.Registers.X & value), S: true, Z: true);
         }
 
-        // aka KIL / HLT: the CPU locks up, only a reset recovers it. Emulated by executing the same opcode forever.
+        // aka KIL / HLT: the CPU locks up, only a reset recovers it (see MOS6502.IsJammed).
         [MOS6502Opcode(0x02, "JAM", AddressingModes.Implied, timing: 2, length: 1, unofficial: true)]
         [MOS6502Opcode(0x12, "JAM", AddressingModes.Implied, timing: 2, length: 1, unofficial: true)]
         [MOS6502Opcode(0x22, "JAM", AddressingModes.Implied, timing: 2, length: 1, unofficial: true)]
@@ -982,7 +992,15 @@ namespace MICE.CPU.MOS6502
         [MOS6502Opcode(0xB2, "JAM", AddressingModes.Implied, timing: 2, length: 1, unofficial: true)]
         [MOS6502Opcode(0xD2, "JAM", AddressingModes.Implied, timing: 2, length: 1, unofficial: true)]
         [MOS6502Opcode(0xF2, "JAM", AddressingModes.Implied, timing: 2, length: 1, unofficial: true)]
-        public void JAM(OpcodeContainer container, ushort address) => CPU.SetPCTo((ushort)(CPU.Registers.PC - 1));
+        public void JAM(OpcodeContainer container, ushort address)
+        {
+            // After the opcode fetch and the read of the next byte (PC stays past the opcode), the address bus goes
+            // to $FFFF, $FFFE, $FFFE, then stays at $FFFF for good.
+            CPU.ReadByteAt(0xFFFF);
+            CPU.ReadByteAt(0xFFFE);
+            CPU.ReadByteAt(0xFFFE);
+            CPU.Jam();
+        }
 
         #endregion
 

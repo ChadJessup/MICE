@@ -174,6 +174,17 @@ namespace MICE.CPU.MOS6502
 
         public bool IsPowered { get; private set; }
 
+        /// <summary>
+        /// Gets whether a JAM (KIL) opcode locked the CPU up. It then only reads $FFFF, one cycle at a time, ignoring
+        /// interrupts, until a reset.
+        /// </summary>
+        public bool IsJammed { get; private set; }
+
+        /// <summary>
+        /// Locks the CPU up (see <see cref="IsJammed"/>).
+        /// </summary>
+        public void Jam() => this.IsJammed = true;
+
         public EventHandler CycleComplete { get; set; }
 
         public OpcodeContainer CurrentOpcode { get; private set; }
@@ -204,6 +215,7 @@ namespace MICE.CPU.MOS6502
         public void Reset()
         {
             this.CurrentCycle = -1;
+            this.IsJammed = false;
             this.Opcodes = new Opcodes(this);
             this.Registers = new Registers();
 
@@ -243,6 +255,12 @@ namespace MICE.CPU.MOS6502
         /// <returns>True if an NMI was taken (directly, or by hijacking an IRQ).</returns>
         public bool HandleIfIRQ()
         {
+            // A jammed CPU never gets to the end of an instruction, so it never takes an interrupt.
+            if (this.IsJammed)
+            {
+                return false;
+            }
+
             if (this.PreviousRunIrq)
             {
                 this.HandleInterruptRequest(InterruptType.NMI, this.Registers.PC);
@@ -269,6 +287,7 @@ namespace MICE.CPU.MOS6502
         /// </summary>
         public void SoftReset()
         {
+            this.IsJammed = false;
             this.CycleFinished();
             this.CycleFinished();
 
@@ -293,6 +312,13 @@ namespace MICE.CPU.MOS6502
             }
 
             this.StartCycle = this.CurrentCycle + 1;
+
+            // A jammed CPU spends each step on one more read of $FFFF (decode and execute then do nothing).
+            if (this.IsJammed)
+            {
+                this.ReadByteAt(0xFFFF);
+                return 1;
+            }
 
             this.LastPC = this.Registers.PC.Read();
 
@@ -360,6 +386,11 @@ namespace MICE.CPU.MOS6502
 
         public int DecodeInstruction()
         {
+            if (this.IsJammed)
+            {
+                return 1;
+            }
+
             this.address = AddressingMode.GetAddressedOperand(this, this.CurrentOpcode);
 
             return 1;
@@ -367,7 +398,11 @@ namespace MICE.CPU.MOS6502
 
         public int ExecuteInstruction()
         {
-            this.CurrentOpcode.Instruction(this.CurrentOpcode, address);
+            // (JAM itself sets IsJammed during its execution, so this only skips the steps after it.)
+            if (!this.IsJammed)
+            {
+                this.CurrentOpcode.Instruction(this.CurrentOpcode, address);
+            }
 
             this.EndCycle = this.CurrentCycle;
 

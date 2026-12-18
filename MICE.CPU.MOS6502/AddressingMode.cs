@@ -16,7 +16,8 @@ namespace MICE.CPU.MOS6502
             var address = (ushort)(intermediateAddress + CPU.Registers.X);
             address &= 0xFF;
 
-            CPU.DummyReadCycle();
+            // Dummy read of the un-indexed zero page address while the index is added.
+            CPU.DummyReadCycle((ushort)intermediateAddress);
             CPU.IncrementPC();
 
             return address;
@@ -29,7 +30,8 @@ namespace MICE.CPU.MOS6502
             var address = (ushort)(intermediateAddress + CPU.Registers.Y);
             address &= 0xFF;
 
-            CPU.DummyReadCycle();
+            // Dummy read of the un-indexed zero page address while the index is added.
+            CPU.DummyReadCycle((ushort)intermediateAddress);
             CPU.IncrementPC();
 
             return address;
@@ -65,7 +67,13 @@ namespace MICE.CPU.MOS6502
         public static ushort GetImmediate(MOS6502 CPU)
         {
             var pc = CPU.Registers.PC.Read();
-            operandValue = CPU.ReadNextByte(isCycle: false);
+
+            // The instruction reads its operand itself (on its own cycle); this peek is only for the debug disassembly,
+            // and would otherwise be an extra bus access (with side effects when the operand is in I/O space).
+            if (MOS6502.IsDebug)
+            {
+                operandValue = CPU.ReadNextByte(isCycle: false);
+            }
 
             CPU.IncrementPC();
 
@@ -142,7 +150,7 @@ namespace MICE.CPU.MOS6502
             CPU.IncrementPC();
 
             // Dummy read of the zero page address while X is added.
-            CPU.DummyReadCycle();
+            CPU.DummyReadCycle(incompleteXAddress);
 
             var intermediateAddress = (byte)(incompleteXAddress + CPU.Registers.X);
 
