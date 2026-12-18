@@ -268,8 +268,11 @@ namespace MICE.PPU.RicohRP2C02
 
             var isRendering = this.renderingEnabled;
 
-            // Scroll updates (coarse X/Y increments and the horizontal copy) see rendering change one dot later still.
+            // A $2001 change reaches the PPU in stages: the fetches see it first (above), the scroll updates (coarse X/Y
+            // increments and the horizontal copy) one dot later, and the BG shift registers one dot after that.
             var isScrolling = this.wasRenderingEnabled;
+            var isShifting = this.wasRenderingEnabledTwoDotsAgo;
+            this.wasRenderingEnabledTwoDotsAgo = this.wasRenderingEnabled;
             this.wasRenderingEnabled = isRendering;
 
             if (scanLine == -1 && cycle == 339)
@@ -331,7 +334,7 @@ namespace MICE.PPU.RicohRP2C02
                 this.rawMemoryMap.IsLatchHeld = isRendering && (cycle & 1) == 1 && this.dotCount == this.pendingReadDot;
             }
 
-            this.RenderDot(cycle, scanLine, isRendering, isScrolling);
+            this.RenderDot(cycle, scanLine, isRendering, isScrolling, isShifting);
             if (hasEvent)
             {
                 this.StepPPUDATA(isRendering);
@@ -374,19 +377,20 @@ namespace MICE.PPU.RicohRP2C02
                 Math.Min(this.pendingWriteLatchDot, this.pendingWriteDot));
         }
 
-        private void RenderDot(int cycle, int scanLine, bool isRendering, bool isScrolling)
+        private void RenderDot(int cycle, int scanLine, bool isRendering, bool isScrolling, bool isShifting)
         {
 
             var background = this.BackgroundHandler;
 
             if (cycle <= 256)
             {
-                if (cycle >= 2 && isRendering)
+                // The BG shift registers follow rendering changes 2 dots after the fetches do.
+                if (cycle >= 2 && isShifting)
                 {
                     background.Shift();
                 }
 
-                if (isRendering && cycle >= 9 && (cycle & 0x07) == 1)
+                if (isShifting && cycle >= 9 && (cycle & 0x07) == 1)
                 {
                     background.Reload();
                 }
@@ -426,7 +430,7 @@ namespace MICE.PPU.RicohRP2C02
 
             if (cycle <= 320)
             {
-                if (cycle == 257 && isRendering)
+                if (cycle == 257 && isShifting)
                 {
                     background.Shift();
                     background.Reload();
@@ -468,10 +472,8 @@ namespace MICE.PPU.RicohRP2C02
 
             if (cycle <= 336)
             {
-                if (isRendering)
+                if (isShifting)
                 {
-                    this.SpriteHandler.IdleStep(this.SecondaryOAM, cycle);
-
                     if (cycle >= 322)
                     {
                         background.Shift();
@@ -481,7 +483,11 @@ namespace MICE.PPU.RicohRP2C02
                     {
                         background.Reload();
                     }
+                }
 
+                if (isRendering)
+                {
+                    this.SpriteHandler.IdleStep(this.SecondaryOAM, cycle);
                     background.Fetch(cycle);
                 }
 
@@ -510,7 +516,7 @@ namespace MICE.PPU.RicohRP2C02
                 background.DummyNametableFetch(isLatchDot: (cycle & 1) == 1);
             }
 
-            if (cycle == 337)
+            if (cycle == 337 && isShifting)
             {
                 background.Shift();
                 background.Reload();
@@ -964,6 +970,7 @@ namespace MICE.PPU.RicohRP2C02
         private int pendingWriteAddress;
         private byte pendingWriteValue;
         private bool wasRenderingEnabled;
+        private bool wasRenderingEnabledTwoDotsAgo;
         private ushort pendingVRAMAddress;
         private long vramAddressApplyDot = long.MaxValue;
 
