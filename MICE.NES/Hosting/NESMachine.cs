@@ -136,6 +136,34 @@ namespace MICE.Nintendo.Hosting
         public void SetButtons(NESInputs buttons) => this.controller1.InputsChanged(buttons);
 
         /// <summary>
+        /// Gets or sets whether the APU makes sound (off by default: it costs time every CPU cycle).
+        /// </summary>
+        public bool IsAudioEnabled
+        {
+            get => this.NES.APU.IsAudioEnabled;
+            set => this.NES.APU.IsAudioEnabled = value;
+        }
+
+        /// <summary>
+        /// Gets or sets the audio sample rate (default 48000 Hz).
+        /// </summary>
+        public int AudioSampleRate
+        {
+            get => this.NES.APU.SampleRate;
+            set => this.NES.APU.SampleRate = value;
+        }
+
+        /// <summary>
+        /// Gets the number of audio samples waiting to be read (about 800 per frame at 48 kHz).
+        /// </summary>
+        public int AvailableAudioSamples => this.NES.APU.AvailableSamples;
+
+        /// <summary>
+        /// Moves waiting audio samples (mono, -1..1) into <paramref name="destination"/>; returns how many.
+        /// </summary>
+        public int ReadAudio(Span<float> destination) => this.NES.APU.ReadSamples(destination);
+
+        /// <summary>
         /// Writes the last frame as ARGB pixels (256x240).
         /// </summary>
         public void CopyScreenArgb(Span<uint> pixels) => NESPalette.ToArgb(this.Screen, pixels);

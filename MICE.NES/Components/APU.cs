@@ -3,11 +3,11 @@ using System;
 namespace MICE.Nintendo.Components
 {
     /// <summary>
-    /// The 2A03's APU, emulated for timing and state only (no sound output yet): length counters, the frame counter
-    /// with its IRQ, $4015 status, and the DMC's sample fetching (DMA) and IRQ. Games and test ROMs use these for timing.
+    /// The 2A03's APU: length counters, the frame counter with its IRQ, $4015 status, and the DMC's sample fetching (DMA)
+    /// and IRQ, which games and test ROMs use for timing. The channels' sound output is in APU.Audio.cs.
     /// Steps once per CPU cycle. Timings follow https://www.nesdev.org/wiki/APU and Mesen's behavior for edge cases.
     /// </summary>
-    public class APU
+    public partial class APU
     {
         private static class Constants
         {
@@ -35,6 +35,13 @@ namespace MICE.Nintendo.Components
             {
                 new[] { false, true, false, false, true, false },
                 new[] { false, true, false, false, true, false },
+            };
+
+            // Which steps clock the envelopes and the triangle's linear counter (quarter frames).
+            public static readonly bool[][] QuarterFrameSteps =
+            {
+                new[] { true, true, true, false, true, false },
+                new[] { true, true, true, false, true, false },
             };
         }
 
@@ -218,6 +225,8 @@ namespace MICE.Nintendo.Components
                 this.dmcSampleAddress = 0xC000;
                 this.dmcSampleLength = 1;
             }
+
+            this.ResetAudio(isSoftReset);
         }
 
         /// <summary>
@@ -237,6 +246,11 @@ namespace MICE.Nintendo.Components
             this.StepFrameCounter();
             this.StepDMC();
 
+            if (this.isAudioEnabled)
+            {
+                this.StepAudio();
+            }
+
             for (int i = 0; i < this.lengthCounters.Length; i++)
             {
                 this.lengthCounters[i].EndCycle();
@@ -254,6 +268,11 @@ namespace MICE.Nintendo.Components
                 if (this.frameMode == 0 && this.frameStep >= 3)
                 {
                     this.FrameIRQ = !this.isFrameIRQInhibited || this.frameStep < 5;
+                }
+
+                if (Constants.QuarterFrameSteps[this.frameMode][this.frameStep] && this.blockFrameTick == 0)
+                {
+                    this.ClockQuarterFrameAudio();
                 }
 
                 if (Constants.HalfFrameSteps[this.frameMode][this.frameStep] && this.blockFrameTick == 0)
@@ -280,6 +299,7 @@ namespace MICE.Nintendo.Components
 
                 if (this.frameMode == 1 && this.blockFrameTick == 0)
                 {
+                    this.ClockQuarterFrameAudio();
                     this.ClockHalfFrame();
                     this.blockFrameTick = 2;
                 }
@@ -297,6 +317,8 @@ namespace MICE.Nintendo.Components
             {
                 this.lengthCounters[i].Clock();
             }
+
+            this.ClockHalfFrameAudio();
         }
 
         private void StepDMC()
@@ -312,11 +334,13 @@ namespace MICE.Nintendo.Components
             }
 
             this.dmcTimer = this.dmcPeriod;
+            this.ClockDMCOutput();
 
             // One output bit per timer period; after 8 bits a new byte comes from the sample buffer.
             if (--this.dmcBitsRemaining == 0)
             {
                 this.dmcBitsRemaining = 8;
+                this.StartDMCOutputCycle(hasSample: !this.dmcBufferEmpty);
 
                 if (!this.dmcBufferEmpty)
                 {
@@ -380,6 +404,7 @@ namespace MICE.Nintendo.Components
             }
 
             this.dmcBufferEmpty = false;
+            this.dmcSampleBuffer = value;
 
             this.dmcCurrentAddress = this.dmcCurrentAddress == 0xFFFF ? (ushort)0x8000 : (ushort)(this.dmcCurrentAddress + 1);
 
@@ -453,6 +478,11 @@ namespace MICE.Nintendo.Components
         /// </summary>
         public void Write(int address, byte value)
         {
+            if (address <= 0x4013)
+            {
+                this.WriteAudio(address, value);
+            }
+
             switch (address)
             {
                 case 0x4000:
