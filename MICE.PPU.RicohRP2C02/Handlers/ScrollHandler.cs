@@ -1,4 +1,4 @@
-﻿using System.Runtime.CompilerServices;
+using System.Runtime.CompilerServices;
 
 namespace MICE.PPU.RicohRP2C02.Handlers
 {
@@ -49,19 +49,20 @@ namespace MICE.PPU.RicohRP2C02.Handlers
             set => this.internalRegisters.t = (ushort)((this.internalRegisters.t & ~0b0001100_00000000) | (0b0001100_00000000 & (value << 10)));
         }
 
+        // Fine Y scroll is bits 12-14 of v and t (the mask was bits 13-15, so odd fine Y values were read wrong).
         public int vFineYScroll
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            get => (this.internalRegisters.v & 0b11100000_00000000) >> 13;
+            get => (this.internalRegisters.v & 0b01110000_00000000) >> 12;
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            set => this.internalRegisters.v = (ushort)((this.internalRegisters.v & ~0b11100000_00000000) | (0b11100000_00000000 & (value << 13)));
+            set => this.internalRegisters.v = (ushort)((this.internalRegisters.v & ~0b01110000_00000000) | (0b01110000_00000000 & (value << 12)));
         }
 
         public int tFineYScroll
         {
-            get => (this.internalRegisters.t & 0b11100000_00000000) >> 13;
-            set => this.internalRegisters.t = (ushort)((this.internalRegisters.t & ~0b11100000_00000000) | (0b11100000_00000000 & (value << 13)));
+            get => (this.internalRegisters.t & 0b01110000_00000000) >> 12;
+            set => this.internalRegisters.t = (ushort)((this.internalRegisters.t & ~0b01110000_00000000) | (0b01110000_00000000 & (value << 12)));
         }
 
         public int FineXScroll { get; set; }

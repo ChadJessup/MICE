@@ -485,6 +485,15 @@ namespace MICE.PPU.RicohRP2C02
                 this.RegisterLatch = value;
 
                 byte oamADDR = this.Registers.OAMADDR.ReadInternal();
+
+                // While rendering (pre-render and visible lines) a $2004 write doesn't reach OAM; it only bumps the
+                // high 6 bits of OAMADDR.
+                if (this.IsRenderingEnabled && this.ScanLine < 240)
+                {
+                    this.Registers.OAMADDR.WriteInternal((byte)(oamADDR + 4));
+                    return;
+                }
+
                 this.WriteOAM(oamADDR, value);
                 this.Registers.OAMADDR.WriteInternal(++oamADDR);
             };

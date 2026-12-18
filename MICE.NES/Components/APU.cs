@@ -312,7 +312,12 @@ namespace MICE.Nintendo.Components
                 if (!this.dmcBufferEmpty)
                 {
                     this.dmcBufferEmpty = true;
-                    this.StartDMCTransfer(isLoad: false);
+
+                    // If a $4015 restart is still in its start delay, that load DMA does the fetch, not this reload.
+                    if (this.dmcTransferStartDelay == 0)
+                    {
+                        this.StartDMCTransfer(isLoad: false);
+                    }
                 }
             }
         }
