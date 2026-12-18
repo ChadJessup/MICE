@@ -121,7 +121,7 @@ namespace MICE.PPU.RicohRP2C02
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         public void Latch(int address)
         {
-            this.BusAddress = (ushort)(address & 0x3FFF);
+            this.SetBusAddress(address & 0x3FFF);
             if (!this.IsLatchHeld)
             {
                 this.OctalLatch = (byte)address;
@@ -137,9 +137,54 @@ namespace MICE.PPU.RicohRP2C02
         {
             var busAddress = (address & 0x3F00) | this.OctalLatch;
             var value = this.ReadByte(busAddress);
-            this.BusAddress = (ushort)((busAddress & 0x3F00) | value);
+            this.SetBusAddress((busAddress & 0x3F00) | value);
             this.LastReadValue = value;
             return value;
+        }
+
+        /// <summary>
+        /// The dot 0 latch of the next pattern address: the bus and octal latch take the address, but the 1-dot pulse
+        /// isn't reported as an A12 change (the MMC3's scanline counter is clocked by the pattern fetch on dot 5 instead,
+        /// as blargg's mmc3_test 4-scanline_timing measured).
+        /// </summary>
+        public void LatchWithoutA12(int address)
+        {
+            this.BusAddress = (ushort)(address & 0x3FFF);
+            if (!this.IsLatchHeld)
+            {
+                this.OctalLatch = (byte)address;
+            }
+        }
+
+        /// <summary>
+        /// Gets or sets what is told when PPU address line A12 changes (true: it went high). Cartridges such as MMC3
+        /// watch A12 to count scanlines.
+        /// </summary>
+        public System.Action<bool>? A12Changed { get; set; }
+
+        private int lastA12;
+
+        /// <summary>
+        /// Puts an address on the PPU address bus without a memory access: while the PPU isn't fetching, the bus shows v.
+        /// </summary>
+        public void SetIdleBusAddress(int address) => this.SetBusAddress(address & 0x3FFF);
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        private void SetBusAddress(int address)
+        {
+            this.BusAddress = (ushort)address;
+
+            if (((address ^ this.lastA12) & 0x1000) != 0)
+            {
+                this.OnA12Changed(address & 0x1000);
+            }
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private void OnA12Changed(int a12)
+        {
+            this.lastA12 = a12;
+            this.A12Changed?.Invoke(a12 != 0);
         }
         /// <summary>
         /// Gets the palette RAM address ($3F00-$3F1F) an address in $3F00-$3FFF reads from, after mirroring.

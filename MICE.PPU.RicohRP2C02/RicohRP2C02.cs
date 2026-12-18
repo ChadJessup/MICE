@@ -243,6 +243,9 @@ namespace MICE.PPU.RicohRP2C02
                 if (this.ScanLine == 240)
                 {
                     this.FrameNumber++;
+
+                    // The fetches are over: the address bus shows v until rendering starts again.
+                    this.rawMemoryMap.SetIdleBusAddress(this.InternalRegisters.v);
                 }
                 else if (this.ScanLine == 261)
                 {
@@ -352,6 +355,7 @@ namespace MICE.PPU.RicohRP2C02
             {
                 this.vramAddressApplyDot = long.MaxValue;
                 this.InternalRegisters.v = this.pendingVRAMAddress;
+                this.UpdateIdleBusAddress();
             }
 
             if (this.dotCount >= this.maskApplyDot)
@@ -363,6 +367,7 @@ namespace MICE.PPU.RicohRP2C02
                     if (this.ScanLine < 240)
                     {
                         this.OnRenderingToggled(this.renderingEnabled);
+                        this.UpdateIdleBusAddress();
                     }
                 }
             }
@@ -866,6 +871,19 @@ namespace MICE.PPU.RicohRP2C02
             else
             {
                 this.InternalRegisters.v = (ushort)((this.InternalRegisters.v + (ushort)this.VRAMAddressIncrement) & 0x7FFF);
+                this.UpdateIdleBusAddress();
+            }
+        }
+
+        /// <summary>
+        /// While the PPU isn't fetching (rendering disabled, or the post-render and VBlank lines), its address bus shows v,
+        /// so changing v through $2006 or $2007 can toggle A12 (which cartridges like MMC3 count).
+        /// </summary>
+        private void UpdateIdleBusAddress()
+        {
+            if (!this.renderingEnabled || this.ScanLine >= 240)
+            {
+                this.rawMemoryMap.SetIdleBusAddress(this.InternalRegisters.v);
             }
         }
 
@@ -989,6 +1007,11 @@ namespace MICE.PPU.RicohRP2C02
         private const int ReadLatchDelay = 3;
         private const int ReadDelay = 5;
         private long dotCount;
+
+        /// <summary>
+        /// Gets the number of PPU dots run since power-on.
+        /// </summary>
+        public long DotCount => this.dotCount;
         private long lastPPUDATAReadDot = long.MinValue / 2;
         private bool wasPPUDATAReadIgnored;
         private bool lastPPUDATAReadWasPalette;

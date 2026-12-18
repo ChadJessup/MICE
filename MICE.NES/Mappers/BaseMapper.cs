@@ -49,6 +49,29 @@ namespace MICE.Nintendo.Mappers
         /// </summary>
         public System.Func<long>? CPUCycle { get; set; }
 
+        /// <summary>
+        /// Gets or sets a function returning the current PPU dot (counted since power-on), for mappers that time PPU events.
+        /// </summary>
+        public System.Func<long>? PPUDot { get; set; }
+
+        /// <summary>
+        /// Gets whether the cartridge is pulling the CPU's IRQ line low.
+        /// </summary>
+        public bool IRQLine { get; protected set; }
+
+        /// <summary>
+        /// Gets whether the mapper wants to hear about PPU address line A12 changes (see <see cref="OnPPUA12Changed"/>).
+        /// </summary>
+        public virtual bool WatchesPPUA12 => false;
+
+        /// <summary>
+        /// Called when PPU address line A12 changes, if <see cref="WatchesPPUA12"/>.
+        /// </summary>
+        /// <param name="isHigh">True if A12 went high.</param>
+        public virtual void OnPPUA12Changed(bool isHigh)
+        {
+        }
+
         public override byte[] GetBytes() => new byte[] { 0x0 };
         public abstract void AddMemorySegment(IMemorySegment memorySegment);
 

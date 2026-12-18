@@ -136,7 +136,7 @@ namespace MICE.PPU.RicohRP2C02.Handlers
         /// <summary>
         /// Dot 0: the bus latches the pattern address register's address.
         /// </summary>
-        public void LatchPatternAddress() => this.ppuMemoryMap.Latch(this.PatternAddress);
+        public void LatchPatternAddress() => this.ppuMemoryMap.LatchWithoutA12(this.PatternAddress);
 
         /// <summary>
         /// A dummy nametable fetch over 2 dots (garbage fetches during sprite loading, and dots 337-340).

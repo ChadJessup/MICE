@@ -121,6 +121,13 @@ namespace MICE.Nintendo
             if (this.Cartridge.Mapper is MICE.Nintendo.Mappers.BaseMapper mapper)
             {
                 mapper.CPUCycle = () => this.CPU.CurrentCycle;
+                mapper.PPUDot = () => this.PPU.DotCount;
+                this.cartridgeMapper = mapper;
+
+                if (mapper.WatchesPPUA12 && this.PPU.MemoryMap is PPURawMemoryMap ppuMemoryMap)
+                {
+                    ppuMemoryMap.A12Changed = mapper.OnPPUA12Changed;
+                }
             }
 
             // At power the APU acts as if $00 was written to $4017 9 cycles before the first instruction runs
@@ -315,6 +322,7 @@ namespace MICE.Nintendo
         }
 
         private bool apuIRQLine;
+        private MICE.Nintendo.Mappers.BaseMapper? cartridgeMapper;
 
         private void DoPerCPUCycle()
         {
@@ -343,7 +351,9 @@ namespace MICE.Nintendo
 
             // IRQ is level triggered and masked by the I flag, polled the same way.
             this.CPU.PreviousIRQ = this.CPU.CurrentIRQ;
-            this.CPU.CurrentIRQ = this.apuIRQLine && !this.CPU.AreInterruptsDisabled;
+            // The cartridge (e.g. MMC3's scanline counter) shares the line with the APU.
+            var irqLine = this.apuIRQLine || (this.cartridgeMapper != null && this.cartridgeMapper.IRQLine);
+            this.CPU.CurrentIRQ = irqLine && !this.CPU.AreInterruptsDisabled;
 
             if (this.APU.IsDMCDMAPending && !this.isDMCScheduled)
             {
