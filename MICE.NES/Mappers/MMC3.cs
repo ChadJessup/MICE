@@ -34,6 +34,7 @@ namespace MICE.Nintendo.Mappers
         private bool isHorizontalMirroring;
 
         private readonly byte[] programRAM;
+        private readonly bool hasProgramRAM;
         private bool isProgramRAMEnabled = true;
         private bool isProgramRAMWriteProtected;
 
@@ -70,6 +71,7 @@ namespace MICE.Nintendo.Mappers
             this.isHorizontalMirroring = this.cartridge.MirroringMode == MirroringMode.Horizontal;
 
             this.programRAM = this.cartridge.SRAM;
+            this.hasProgramRAM = this.cartridge.ProgramRAMSize > 0;
 
             this.UpdateBanks();
         }
@@ -94,8 +96,8 @@ namespace MICE.Nintendo.Mappers
 
             if (address >= 0x6000)
             {
-                // TODO(port): reads with PRG-RAM disabled should return open bus; they return 0 here.
-                return this.isProgramRAMEnabled ? this.programRAM[address - 0x6000] : (byte)0x00;
+                // With PRG-RAM disabled (or absent) nothing drives the data bus.
+                return this.isProgramRAMEnabled && this.hasProgramRAM ? this.programRAM[address - 0x6000] : this.ReadOpenBus();
             }
 
             if (address < 0x2000)
@@ -120,7 +122,7 @@ namespace MICE.Nintendo.Mappers
             }
             else if (address >= 0x6000)
             {
-                if (this.isProgramRAMEnabled && !this.isProgramRAMWriteProtected)
+                if (this.isProgramRAMEnabled && !this.isProgramRAMWriteProtected && this.hasProgramRAM)
                 {
                     this.programRAM[address - 0x6000] = value;
                 }

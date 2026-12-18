@@ -44,6 +44,11 @@ namespace MICE.Nintendo.Loaders
         public byte[] Trainer { get; private set; }
         public byte[] SRAM { get; private set; }
 
+        /// <summary>
+        /// Gets the size of the cartridge's PRG-RAM at $6000-$7FFF (all banks), 0 if it has none.
+        /// </summary>
+        public int ProgramRAMSize { get; private set; }
+
         public byte RomControlByte1 { get; private set; } // broken apart into flags below
         // bit 0     1 for vertical mirroring, 0 for horizontal mirroring.
         // bit 1     1 for battery-backed RAM at $6000-$7FFF.
@@ -126,8 +131,21 @@ namespace MICE.Nintendo.Loaders
                 this.Reserved[i] = this.Header.Get(9 + i);
             }
 
+            // NES 2.0 headers give the PRG-RAM size: byte 10 holds the volatile (low nibble) and battery-backed (high nibble)
+            // sizes as shift counts (64 << n bytes, 0 for none). Older headers don't say, so assume 8KB.
+            if ((this.RomControlByte2 & 0x0C) == 0x08)
+            {
+                var ramShift = this.Header.Get(10) & 0x0F;
+                var nvramShift = this.Header.Get(10) >> 4;
+                this.ProgramRAMSize = (ramShift > 0 ? 64 << ramShift : 0) + (nvramShift > 0 ? 64 << nvramShift : 0);
+            }
+            else
+            {
+                this.ProgramRAMSize = Constants.SizeOfSRAM;
+            }
+
             // TODO(port): battery-backed SRAM (HasBatteryBackedRAM) should be loaded from and saved to a .sav file; it starts empty for now.
-            this.SRAM = new byte[Constants.SizeOfSRAM];
+            this.SRAM = new byte[Math.Max(this.ProgramRAMSize, Constants.SizeOfSRAM)];
 
             if (this.HasTrainer)
             {
@@ -164,6 +182,7 @@ namespace MICE.Nintendo.Loaders
                 ProgramROMBanks = this.ROMBanks,
                 Trainer = this.Trainer,
                 SRAM = this.SRAM,
+                ProgramRAMSize = this.ProgramRAMSize,
             };
 
             var crc = new Crc32();

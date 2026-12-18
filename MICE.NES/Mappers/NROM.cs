@@ -47,7 +47,13 @@ namespace MICE.Nintendo.Mappers
             this.programROMLastBank = this.cartridge.ProgramROMBanks.Last();
 
             this.SRAM = this.cartridge.SRAM;
+            this.hasProgramRAM = this.cartridge.ProgramRAMSize > 0;
         }
+
+        /// <summary>
+        /// Gets a value indicating whether the cart has PRG-RAM at $6000-$7FFF.
+        /// </summary>
+        protected readonly bool hasProgramRAM;
 
         public override void AddMemorySegment(IMemorySegment memorySegment)
         {
@@ -172,7 +178,8 @@ namespace MICE.Nintendo.Mappers
 
             if (index >= 0x6000)
             {
-                return this.SRAM[index - 0x6000];
+                // Without PRG-RAM (a NES 2.0 header can say so), nothing drives the data bus.
+                return this.hasProgramRAM ? this.SRAM[index - 0x6000] : this.ReadOpenBus();
             }
 
             if (index < 0x2000)
@@ -203,7 +210,7 @@ namespace MICE.Nintendo.Mappers
             {
                 this.GetNametable(index).Data[index & 0x03FF] = value;
             }
-            else if (index >= 0x6000 && index < 0x8000)
+            else if (index >= 0x6000 && index < 0x8000 && this.hasProgramRAM)
             {
                 this.SRAM[index - 0x6000] = value;
             }

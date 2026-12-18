@@ -60,6 +60,16 @@ namespace MICE.Nintendo.Mappers
         public bool IRQLine { get; protected set; }
 
         /// <summary>
+        /// Gets or sets a function returning the CPU data bus, for reads of addresses nothing drives (open bus).
+        /// </summary>
+        public System.Func<byte>? OpenBus { get; set; }
+
+        /// <summary>
+        /// Gets the value a read sees when the cartridge doesn't drive the data bus.
+        /// </summary>
+        protected byte ReadOpenBus() => this.OpenBus?.Invoke() ?? 0x00;
+
+        /// <summary>
         /// Gets whether the mapper wants to hear about PPU address line A12 changes (see <see cref="OnPPUA12Changed"/>).
         /// </summary>
         public virtual bool WatchesPPUA12 => false;

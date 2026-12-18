@@ -122,6 +122,7 @@ namespace MICE.Nintendo
             {
                 mapper.CPUCycle = () => this.CPU.CurrentCycle;
                 mapper.PPUDot = () => this.PPU.DotCount;
+                mapper.OpenBus = () => this.rawMemoryMap.DataBus;
                 this.cartridgeMapper = mapper;
 
                 if (mapper.WatchesPPUA12 && this.PPU.MemoryMap is PPURawMemoryMap ppuMemoryMap)

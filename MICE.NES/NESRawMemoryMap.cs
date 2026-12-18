@@ -237,6 +237,11 @@ namespace MICE.Nintendo
         /// </summary>
         public void DriveDataBus(byte value) => this.dataBus = value;
 
+        /// <summary>
+        /// Gets the external data bus: what a read sees when nothing drives it (open bus).
+        /// </summary>
+        public byte DataBus => this.dataBus;
+
         private byte ReadIORegister(int index)
         {
             switch (index)

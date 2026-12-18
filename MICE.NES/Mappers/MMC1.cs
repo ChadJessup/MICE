@@ -35,6 +35,21 @@ namespace MICE.Nintendo.Mappers
         private byte characterBank1;
         private byte programBank;
 
+        // The CHR bank register last written ($A000 = 0, $C000 = 1): on boards with 8KB of CHR-RAM, the CHR bank bits the
+        // RAM doesn't need drive PRG-RAM and PRG-ROM lines instead (from $A000 in 8KB CHR mode).
+        private int lastCharacterRegister;
+
+        // PRG-RAM at $6000-$7FFF: its size, the current 8KB bank's offset, and whether reads/writes reach it.
+        private readonly int programRAMSize;
+        private int programRAMOffset;
+        private bool isProgramRAMEnabled;
+
+        // Board features that use spare CHR bank bits (CHR-RAM boards only):
+        // SUROM/SXROM (512KB PRG-ROM): bit 4 picks the 256KB PRG-ROM half.
+        // SNROM/SOROM (up to 256KB PRG-ROM): bit 4 disables PRG-RAM.
+        // SOROM (16KB PRG-RAM): bit 3 picks the 8KB PRG-RAM bank; SXROM (32KB): bits 2-3.
+        private readonly bool isPRG512;
+
         /// <summary>
         /// Control ($8000-$9FFF)
         /// </summary>
@@ -54,6 +69,8 @@ namespace MICE.Nintendo.Mappers
             }
 
             this.characterMemory = this.cartridge.CharacterRomBanks.SelectMany(bank => bank).ToArray();
+            this.programRAMSize = this.cartridge.ProgramRAMSize;
+            this.isPRG512 = this.cartridge.ProgramROMBanks.Count > 16;
 
             // Power-on state: PRG mode 3 (switchable bank at $8000, last bank fixed at $C000).
             this.ParseControlRegister(0x0C);
@@ -102,7 +119,8 @@ namespace MICE.Nintendo.Mappers
 
             if (address >= 0x6000)
             {
-                return this.cartridge.SRAM[address - 0x6000];
+                // With PRG-RAM disabled (or absent) nothing drives the data bus.
+                return this.isProgramRAMEnabled ? this.cartridge.SRAM[this.programRAMOffset + (address - 0x6000)] : this.ReadOpenBus();
             }
 
             if (address < 0x1000)
@@ -132,7 +150,10 @@ namespace MICE.Nintendo.Mappers
             }
             else if (address >= 0x6000)
             {
-                this.cartridge.SRAM[address - 0x6000] = value;
+                if (this.isProgramRAMEnabled)
+                {
+                    this.cartridge.SRAM[this.programRAMOffset + (address - 0x6000)] = value;
+                }
             }
             else if (address < 0x2000)
             {
@@ -211,9 +232,11 @@ namespace MICE.Nintendo.Mappers
                     break;
                 case var _ when address <= 0xBFFF:
                     this.characterBank0 = value;
+                    this.lastCharacterRegister = 0;
                     break;
                 case var _ when address <= 0xDFFF:
                     this.characterBank1 = value;
+                    this.lastCharacterRegister = 1;
                     break;
                 default:
                     this.programBank = value;
@@ -235,6 +258,33 @@ namespace MICE.Nintendo.Mappers
         {
             this.SetCharacterRomBanks();
             this.SetProgramRomBanks();
+            this.SetProgramRAM();
+        }
+
+        /// <summary>
+        /// Gets the CHR bank register whose spare bits drive the board's extra lines: $A000 in 8KB CHR mode, otherwise the
+        /// one written last (on hardware, the one PPU A12 selects; games keep both the same).
+        /// </summary>
+        private byte BoardControlBits => this.CharacterRomBankMode == CharacterROMBankMode.Switch8kb || this.lastCharacterRegister == 0
+            ? this.characterBank0
+            : this.characterBank1;
+
+        private void SetProgramRAM()
+        {
+            var bits = this.BoardControlBits;
+
+            // $E000 bit 4 disables PRG-RAM (MMC1B and later); SNROM/SOROM also disable it with CHR bit 4.
+            var isDisabled = (this.programBank & 0x10) != 0
+                || (this.isCharacterRAM && !this.isPRG512 && (bits & 0x10) != 0);
+            this.isProgramRAMEnabled = this.programRAMSize > 0 && !isDisabled;
+
+            var bank = this.programRAMSize switch
+            {
+                > 0x4000 => (bits >> 2) & 0x03,
+                > 0x2000 => (bits >> 3) & 0x01,
+                _ => 0,
+            };
+            this.programRAMOffset = this.isCharacterRAM ? bank * 0x2000 % Math.Max(this.programRAMSize, 0x2000) : 0;
         }
 
         private void SetCharacterRomBanks()
@@ -261,25 +311,28 @@ namespace MICE.Nintendo.Mappers
         private void SetProgramRomBanks()
         {
             var banks = this.cartridge.ProgramROMBanks;
-            var bank = (this.programBank & 0x0F) % banks.Count;
 
-            // TODO(port): 512KB boards (SUROM) use CHR bank bit 4 to select the PRG-ROM half; not handled.
+            // 512KB boards (SUROM/SXROM) take the 256KB half from CHR bank bit 4; the fixed banks stay within that half.
+            var outer = this.isPRG512 ? ((this.BoardControlBits >> 4) & 1) * 16 : 0;
+            var halfSize = this.isPRG512 ? 16 : banks.Count;
+            var bank = outer + ((this.programBank & 0x0F) % halfSize);
+
             switch (this.ProgramRomBankMode)
             {
                 case ProgramROMBankMode.Switch32kbAt8000:
                 case ProgramROMBankMode.Switch32kbAt8000Dupe:
                     // Low bit is ignored in 32KB mode.
-                    var bank32 = bank & 0x0E;
+                    var bank32 = bank & ~1;
                     this.currentProgramROMBank8000 = banks[bank32 % banks.Count];
                     this.currentProgramROMBankC000 = banks[(bank32 + 1) % banks.Count];
                     break;
                 case ProgramROMBankMode.FixedFirstBankSwitchLast:
-                    this.currentProgramROMBank8000 = banks[0];
-                    this.currentProgramROMBankC000 = banks[bank];
+                    this.currentProgramROMBank8000 = banks[outer % banks.Count];
+                    this.currentProgramROMBankC000 = banks[bank % banks.Count];
                     break;
                 case ProgramROMBankMode.FixLastBankSwitchFirst:
-                    this.currentProgramROMBank8000 = banks[bank];
-                    this.currentProgramROMBankC000 = banks[banks.Count - 1];
+                    this.currentProgramROMBank8000 = banks[bank % banks.Count];
+                    this.currentProgramROMBankC000 = banks[(outer + halfSize - 1) % banks.Count];
                     break;
                 default:
                     throw new InvalidOperationException($"Unexpected ProgramROMBankMode: {this.ProgramRomBankMode}");

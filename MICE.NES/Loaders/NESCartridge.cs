@@ -24,6 +24,11 @@ namespace MICE.Nintendo.Loaders
 
         public byte[] SRAM { get; set; }
 
+        /// <summary>
+        /// Gets or sets the size of the PRG-RAM at $6000-$7FFF (all banks), 0 if there is none. SRAM is at least 8KB long either way.
+        /// </summary>
+        public int ProgramRAMSize { get; set; } = 0x2000;
+
         public byte[] Trainer { get; set; }
 
         public string Crc32 { get; set; }
