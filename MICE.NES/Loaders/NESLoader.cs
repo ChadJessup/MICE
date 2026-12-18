@@ -9,6 +9,12 @@ namespace MICE.Nintendo.Loaders
     /// </summary>
     public class NESLoader : ILoader
     {
+        /// <summary>
+        /// Gets or sets whether battery-backed PRG-RAM is kept in a .sav file next to the ROM (loaded now, saved by the NES).
+        /// Turn it off for tools that shouldn't touch save files.
+        /// </summary>
+        public bool UseBatteryFiles { get; set; } = true;
+
         public TCartridge Load<TCartridge>(string filePath)
             where TCartridge : ICartridge
         {
@@ -17,7 +23,15 @@ namespace MICE.Nintendo.Loaders
                 throw new FileNotFoundException($"Unable to find file at: {filePath}");
             }
 
-            return (TCartridge)NESLoader.CreateCartridge(File.ReadAllBytes(filePath));
+            var cartridge = NESLoader.CreateCartridge(File.ReadAllBytes(filePath));
+
+            if (this.UseBatteryFiles && cartridge is NESCartridge nesCartridge && nesCartridge.HasBattery)
+            {
+                nesCartridge.BatteryFilePath = Path.ChangeExtension(filePath, ".sav");
+                nesCartridge.LoadBatteryRAM();
+            }
+
+            return (TCartridge)cartridge;
         }
 
         public static ICartridge CreateCartridge(byte[] bytes)

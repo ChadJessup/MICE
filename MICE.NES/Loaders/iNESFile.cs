@@ -144,7 +144,7 @@ namespace MICE.Nintendo.Loaders
                 this.ProgramRAMSize = Constants.SizeOfSRAM;
             }
 
-            // TODO(port): battery-backed SRAM (HasBatteryBackedRAM) should be loaded from and saved to a .sav file; it starts empty for now.
+            // Battery-backed RAM is filled from its .sav file later, by NESLoader (see NESCartridge.LoadBatteryRAM).
             this.SRAM = new byte[Math.Max(this.ProgramRAMSize, Constants.SizeOfSRAM)];
 
             if (this.HasTrainer)
@@ -183,6 +183,7 @@ namespace MICE.Nintendo.Loaders
                 Trainer = this.Trainer,
                 SRAM = this.SRAM,
                 ProgramRAMSize = this.ProgramRAMSize,
+                HasBattery = this.HasBatteryBackedRAM,
             };
 
             var crc = new Crc32();

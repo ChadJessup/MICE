@@ -20,6 +20,9 @@ namespace MICE.Nintendo
         {
             // After power or reset the APU acts as if $4017 were written 9 to 12 cycles before the first instruction.
             public const int APUCyclesBeforeFirstInstruction = 9;
+
+            // How often battery-backed RAM is checked and, if it changed, written to its .sav file (60 frames = 1 second).
+            public const int BatterySaveIntervalFrames = 60;
         }
 
         private readonly NESContext context;
@@ -436,6 +439,13 @@ namespace MICE.Nintendo
                 this.frameStartClock = this.CPU.CurrentCycle;
                 this.CurrentFrame = this.PPU.FrameNumber;
                 Array.Copy(this.PPU.ScreenData, this.Screen, this.PPU.ScreenData.Length);
+
+                // About once a second, keep battery-backed RAM on disk (only written if the game changed it), so a
+                // crash or a killed process loses at most a second of saving.
+                if (this.CurrentFrame % Constants.BatterySaveIntervalFrames == 0)
+                {
+                    this.Cartridge.SaveBatteryRAM();
+                }
             }
 
             // TODO: APU Cycles
@@ -445,6 +455,8 @@ namespace MICE.Nintendo
 
         public void PowerOff()
         {
+            this.Cartridge?.SaveBatteryRAM();
+
             this.CPU.PowerOff();
             this.PPU.PowerOff();
             this.PPU.ClearOutput();
@@ -590,6 +602,9 @@ namespace MICE.Nintendo
         /// <param name="cartridge">The cartridge to load.</param>
         public void Load<TCartridge>(TCartridge cartridge)
         {
+            // The cartridge being swapped out keeps its battery-backed RAM.
+            this.Cartridge?.SaveBatteryRAM();
+
             this.Cartridge = cartridge as NESCartridge;
             this.CartridgeLoaded?.Invoke(this, new CartridgeLoadedArgs(this.Cartridge));
         }
