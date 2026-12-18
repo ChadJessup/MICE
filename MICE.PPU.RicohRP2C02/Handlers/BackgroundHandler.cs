@@ -66,9 +66,9 @@ namespace MICE.PPU.RicohRP2C02.Handlers
         }
 
         /// <summary>
-        /// Gets the last value the background fetches read from PPU memory (what a $2007 read on the same dot picks up).
+        /// Gets the last value read from PPU memory (what a $2007 read on the same dot picks up).
         /// </summary>
-        public byte LastFetchedValue { get; private set; }
+        public byte LastFetchedValue => this.ppuMemoryMap.LastReadValue;
 
         /// <summary>
         /// Address of the nametable byte for the tile v points at.
@@ -88,55 +88,85 @@ namespace MICE.PPU.RicohRP2C02.Handlers
         }
 
         /// <summary>
-        /// One dot of the fetch cadence (dots 1-256 and 321-336): nametable on dot 1 of each 8, attribute on 3,
-        /// pattern low on 5 and pattern high on 7.
+        /// One dot of the fetch cadence (dots 1-256 and 321-336). Each fetch takes 2 dots: the address is latched on the
+        /// odd dot (ALE) and read on the even dot, from the address's current high bits and the latched low byte.
+        /// Nametable on dots 1-2 of each 8, attribute on 3-4, pattern low on 5-6 and pattern high on 7-8.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void Fetch(int cycle)
         {
+            var memory = this.ppuMemoryMap;
             switch (cycle & 0x07)
             {
                 case 1:
-                    this.nameTableByte = this.Read(this.NametableAddress);
+                    memory.Latch(this.NametableAddress);
+                    break;
+                case 2:
+                    this.nameTableByte = memory.ReadLatched(this.NametableAddress);
                     break;
                 case 3:
+                    memory.Latch(this.AttributeAddress);
+                    break;
+                case 4:
                     {
                         var v = this.internalRegisters.v;
                         var shift = ((v >> 4) & 0x04) | (v & 0x02);
-                        this.attributeBits = (byte)((this.Read(this.AttributeAddress) >> shift) & 0x03);
+                        this.attributeBits = (byte)((memory.ReadLatched(this.AttributeAddress) >> shift) & 0x03);
                         break;
                     }
 
                 case 5:
-                    this.lowTileByte = this.Read(this.PatternAddress);
+                    memory.Latch(this.PatternAddress);
+                    break;
+                case 6:
+                    this.lowTileByte = memory.ReadLatched(this.PatternAddress);
                     break;
                 case 7:
-                    this.highTileByte = this.Read((ushort)(this.PatternAddress + 8));
+                    memory.Latch(this.PatternAddress + 8);
+                    break;
+                case 0:
+                    this.highTileByte = memory.ReadLatched(this.PatternAddress + 8);
                     break;
             }
         }
 
-        private ushort PatternAddress
-            => (ushort)((this.IsBackgroundPatternTableAddress1000 ? 0x1000 : 0x0000) + (this.nameTableByte * 16) + this.scrollHandler.vFineYScroll);
+        private int PatternAddress
+            => (this.IsBackgroundPatternTableAddress1000 ? 0x1000 : 0x0000) + (this.nameTableByte * 16) + this.scrollHandler.vFineYScroll;
 
         /// <summary>
-        /// A dummy nametable fetch (dots 337 and 339, and the garbage fetches during sprite loading).
+        /// Dot 0: the bus latches the pattern address register's address.
         /// </summary>
-        public void DummyNametableFetch() => this.Read(this.NametableAddress);
+        public void LatchPatternAddress() => this.ppuMemoryMap.Latch(this.PatternAddress);
 
         /// <summary>
-        /// A dummy attribute fetch (the garbage fetches during sprite loading).
+        /// A dummy nametable fetch over 2 dots (garbage fetches during sprite loading, and dots 337-340).
         /// </summary>
-        public void DummyAttributeFetch() => this.Read(this.AttributeAddress);
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private byte Read(ushort address)
+        public void DummyNametableFetch(bool isLatchDot)
         {
-            var value = this.ppuMemoryMap.ReadByte(address);
-            this.LastFetchedValue = value;
-            return value;
+            if (isLatchDot)
+            {
+                this.ppuMemoryMap.Latch(this.NametableAddress);
+            }
+            else
+            {
+                this.ppuMemoryMap.ReadLatched(this.NametableAddress);
+            }
         }
 
+        /// <summary>
+        /// A dummy attribute fetch over 2 dots (garbage fetches during sprite loading).
+        /// </summary>
+        public void DummyAttributeFetch(bool isLatchDot)
+        {
+            if (isLatchDot)
+            {
+                this.ppuMemoryMap.Latch(this.AttributeAddress);
+            }
+            else
+            {
+                this.ppuMemoryMap.ReadLatched(this.AttributeAddress);
+            }
+        }
         /// <summary>
         /// Shifts the shift registers by one (dots 2-257 and 322-337 while rendering).
         /// </summary>

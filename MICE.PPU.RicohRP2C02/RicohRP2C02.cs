@@ -231,6 +231,11 @@ namespace MICE.PPU.RicohRP2C02
             // dot 340 is skipped.
             if (++this.Cycle > 340 || (this.Cycle == 340 && this.skipDot))
             {
+                if (this.Cycle == 340)
+                {
+                    this.SpriteHandler.OnDotSkipped();
+                }
+
                 this.skipDot = false;
                 this.ScanLine++;
                 this.Cycle = 0;
@@ -242,25 +247,30 @@ namespace MICE.PPU.RicohRP2C02
                 else if (this.ScanLine == 261)
                 {
                     this.ScanLine = -1;
-                }
-            }
 
-            // A $2007 read fills the read buffer 2 dots after the CPU's read.
-            if (this.dotCount == this.pendingReadBufferDot)
-            {
-                this.MemoryMap.ReadBuffer = this.IsRenderingEnabled && this.ScanLine < 240
-                    ? this.BackgroundHandler.LastFetchedValue
-                    : this.MemoryMap.ReadByte(this.pendingReadBufferAddress);
+                    // A new frame starting with rendering enabled applies any pending OAM corruption.
+                    if (this.renderingEnabled)
+                    {
+                        this.ApplyOAMCorruption();
+                    }
+                }
             }
 
             var cycle = this.Cycle;
             var scanLine = this.ScanLine;
-            if (this.dotCount >= this.maskApplyDot)
+
+            // Delayed register effects ($2001, $2006, $2007) are checked through one "next event" dot.
+            var hasEvent = this.dotCount >= this.nextEventDot;
+            if (hasEvent)
             {
-                this.renderingEnabled = this.pendingRenderingEnabled;
+                this.StepDelayedWrites();
             }
 
             var isRendering = this.renderingEnabled;
+
+            // Scroll updates (coarse X/Y increments and the horizontal copy) see rendering change one dot later still.
+            var isScrolling = this.wasRenderingEnabled;
+            this.wasRenderingEnabled = isRendering;
 
             if (scanLine == -1 && cycle == 339)
             {
@@ -275,37 +285,110 @@ namespace MICE.PPU.RicohRP2C02
                     this.HandleVerticalBlankLines();
                 }
 
+                if (hasEvent)
+                {
+                    this.StepPPUDATA(false);
+                }
+
                 return 0;
             }
 
-            if (scanLine == -1 && cycle == 1)
+            // The pre-render line clears the sprite flags on dot 0 and VBlank on dot 1.
+            if (scanLine == -1 && cycle <= 1)
             {
-                this.IsVBlank = false;
-                this.SpriteHandler.WasSprite0Hit = false;
-                this.SpriteHandler.WasSpriteOverflow = false;
+                if (cycle == 0)
+                {
+                    this.SpriteHandler.WasSprite0Hit = false;
+                    this.SpriteHandler.WasSpriteOverflow = false;
+                }
+                else
+                {
+                    this.IsVBlank = false;
+                }
             }
 
             // Dot 0 is idle.
             if (cycle == 0)
             {
+                // ...for rendering, at least. The bus latches the pattern address register's address.
+                if (isRendering)
+                {
+                    this.BackgroundHandler.LatchPatternAddress();
+                }
+
+                if (hasEvent)
+                {
+                    this.StepPPUDATA(isRendering);
+                }
+
                 return 0;
             }
+
+            // While rendering, every dot from 1 to 340 is half of a fetch: odd dots latch an address (ALE), even dots read.
+            // A $2007 read landing on an ALE dot holds the octal latch (see StepPPUDATA).
+            if (hasEvent)
+            {
+                this.rawMemoryMap.IsLatchHeld = isRendering && (cycle & 1) == 1 && this.dotCount == this.pendingReadDot;
+            }
+
+            this.RenderDot(cycle, scanLine, isRendering, isScrolling);
+            if (hasEvent)
+            {
+                this.StepPPUDATA(isRendering);
+            }
+
+            return 0;
+        }
+
+        /// <summary>
+        /// Applies $2001 and $2006 writes whose delay is over.
+        /// </summary>
+        private void StepDelayedWrites()
+        {
+            if (this.dotCount >= this.vramAddressApplyDot)
+            {
+                this.vramAddressApplyDot = long.MaxValue;
+                this.InternalRegisters.v = this.pendingVRAMAddress;
+            }
+
+            if (this.dotCount >= this.maskApplyDot)
+            {
+                this.maskApplyDot = long.MaxValue;
+                if (this.renderingEnabled != this.pendingRenderingEnabled)
+                {
+                    this.renderingEnabled = this.pendingRenderingEnabled;
+                    if (this.ScanLine < 240)
+                    {
+                        this.OnRenderingToggled(this.renderingEnabled);
+                    }
+                }
+            }
+
+            this.UpdateNextEventDot();
+        }
+
+        private void UpdateNextEventDot()
+        {
+            this.nextEventDot = Math.Min(
+                Math.Min(Math.Min(this.maskApplyDot, this.vramAddressApplyDot), Math.Min(this.pendingReadLatchDot, this.pendingReadDot)),
+                Math.Min(this.pendingWriteLatchDot, this.pendingWriteDot));
+        }
+
+        private void RenderDot(int cycle, int scanLine, bool isRendering, bool isScrolling)
+        {
 
             var background = this.BackgroundHandler;
 
             if (cycle <= 256)
             {
-                if (isRendering)
+                if (cycle >= 2 && isRendering)
                 {
-                    if (cycle >= 2)
-                    {
-                        background.Shift();
-                    }
+                    background.Shift();
+                }
 
-                    if (cycle >= 9 && (cycle & 0x07) == 1)
-                    {
-                        background.Reload();
-                    }
+                if (isRendering && cycle >= 9 && (cycle & 0x07) == 1)
+                {
+                    background.Reload();
                 }
 
                 if (scanLine >= 0)
@@ -321,9 +404,14 @@ namespace MICE.PPU.RicohRP2C02
                     {
                         this.SpriteHandler.Evaluate(this.PrimaryOAM, this.SecondaryOAM, scanLine, cycle);
                     }
+                    else if (cycle == 63 || cycle == 255)
+                    {
+                        // The pre-render line doesn't evaluate sprites, but still clears the "OAM2 overflowed" flag.
+                        this.SpriteHandler.ClearOAM2Overflow();
+                    }
                 }
 
-                if (isRendering && (cycle & 0x07) == 0)
+                if (isScrolling && (cycle & 0x07) == 0)
                 {
                     this.ScrollHandler.IncrementCoarseX();
 
@@ -333,23 +421,15 @@ namespace MICE.PPU.RicohRP2C02
                     }
                 }
 
-                return 0;
+                return;
             }
 
             if (cycle <= 320)
             {
-                if (cycle == 257)
+                if (cycle == 257 && isRendering)
                 {
-                    if (isRendering)
-                    {
-                        background.Shift();
-                        background.Reload();
-                    }
-
-                    if (isRendering)
-                    {
-                        this.ScrollHandler.CopyHorizontalBits();
-                    }
+                    background.Shift();
+                    background.Reload();
                 }
 
                 if (isRendering)
@@ -361,14 +441,21 @@ namespace MICE.PPU.RicohRP2C02
                     switch ((cycle - 257) & 0x07)
                     {
                         case 0:
-                            background.DummyNametableFetch();
-                            break;
+                        case 1:
                         case 2:
-                            background.DummyAttributeFetch();
+                        case 3:
+                            // Two garbage nametable fetches.
+                            background.DummyNametableFetch(isLatchDot: (cycle & 1) == 1);
                             break;
                     }
 
                     this.SpriteHandler.FetchStep(this.SecondaryOAM, scanLine, cycle);
+                }
+
+                // The horizontal reset of v comes after dot 257's nametable address went on the bus.
+                if (cycle == 257 && isScrolling)
+                {
+                    this.ScrollHandler.CopyHorizontalBits();
                 }
 
                 if (scanLine == -1 && isRendering && cycle >= 280 && cycle <= 304)
@@ -376,7 +463,7 @@ namespace MICE.PPU.RicohRP2C02
                     this.ScrollHandler.CopyVerticalBits();
                 }
 
-                return 0;
+                return;
             }
 
             if (cycle <= 336)
@@ -398,34 +485,88 @@ namespace MICE.PPU.RicohRP2C02
                     background.Fetch(cycle);
                 }
 
-                if (isRendering && (cycle == 328 || cycle == 336))
+                if (isScrolling && (cycle == 328 || cycle == 336))
                 {
                     this.ScrollHandler.IncrementCoarseX();
                 }
 
-                return 0;
+                return;
             }
 
             if (!isRendering)
             {
-                return 0;
+                return;
             }
 
             this.SpriteHandler.IdleStep(this.SecondaryOAM, cycle);
+
+            // Two dummy nametable fetches (337-338, 339-340); the read on 340 already has the attribute address's high bits.
+            if (cycle == 340)
+            {
+                background.DummyAttributeFetch(isLatchDot: false);
+            }
+            else
+            {
+                background.DummyNametableFetch(isLatchDot: (cycle & 1) == 1);
+            }
 
             if (cycle == 337)
             {
                 background.Shift();
                 background.Reload();
-                background.DummyNametableFetch();
             }
             else if (cycle == 339)
             {
-                background.DummyNametableFetch();
                 this.SpriteHandler.StartCounting();
             }
+        }
 
-            return 0;
+        /// <summary>
+        /// A $2007 read is a PPU memory access of its own: it latches v's address 1 dot after the CPU's read (ALE) and
+        /// reads into the read buffer 2 dots after that. While rendering, the fetches own the bus: the background's ALE
+        /// wins, and the read takes whatever the fetch reads on that dot; a read landing on an ALE dot reads from the new
+        /// address's high bits and the held octal latch, which the next fetch then reads from too.
+        /// </summary>
+        private void StepPPUDATA(bool isRendering)
+        {
+            var isFetching = isRendering && this.ScanLine < 240;
+            if (this.dotCount == this.pendingReadLatchDot)
+            {
+                this.pendingReadLatchDot = long.MaxValue;
+                if (!isFetching)
+                {
+                    this.rawMemoryMap.Latch(this.pendingReadAddress);
+                }
+            }
+
+            if (this.dotCount == this.pendingReadDot)
+            {
+                this.pendingReadDot = long.MaxValue;
+                this.MemoryMap.ReadBuffer = isFetching && (this.Cycle & 1) == 0
+                    ? this.rawMemoryMap.LastReadValue
+                    : this.rawMemoryMap.ReadLatched(this.rawMemoryMap.BusAddress);
+                this.rawMemoryMap.IsLatchHeld = false;
+
+                if (this.isPPUDATAIncrementPending)
+                {
+                    this.isPPUDATAIncrementPending = false;
+                    this.IncrementVRAMAddress();
+                }
+            }
+
+            if (this.dotCount == this.pendingWriteLatchDot)
+            {
+                this.pendingWriteLatchDot = long.MaxValue;
+                this.pendingWriteAddress = this.InternalRegisters.v & 0x3FFF;
+            }
+            else if (this.dotCount == this.pendingWriteDot)
+            {
+                this.pendingWriteDot = long.MaxValue;
+                this.MemoryMap.Write(this.pendingWriteAddress, this.pendingWriteValue);
+                this.IncrementVRAMAddress();
+            }
+
+            this.UpdateNextEventDot();
         }
 
         public void PowerOn(Action cycleComplete)
@@ -444,6 +585,7 @@ namespace MICE.PPU.RicohRP2C02
                 this.RegisterLatch = value;
                 this.pendingRenderingEnabled = (value & 0x18) != 0;
                 this.maskApplyDot = this.dotCount + MaskWriteDelay;
+                this.UpdateNextEventDot();
             };
 
 
@@ -473,14 +615,34 @@ namespace MICE.PPU.RicohRP2C02
 
                 // Reads refresh the I/O latch too; palette reads only drive the low 6 bits.
                 this.RefreshLatch(value, this.lastPPUDATAReadWasPalette ? (byte)0x3F : (byte)0xFF);
-                this.IncrementVRAMAddress();
+
+                // Palette reads are internal to the PPU; other reads move v on once their memory read is done.
+                if (this.lastPPUDATAReadWasPalette)
+                {
+                    this.IncrementVRAMAddress();
+                }
+                else
+                {
+                    this.isPPUDATAIncrementPending = true;
+                }
             };
             this.Registers.PPUDATA.AfterWriteAction = (_, value) =>
             {
                 this.RegisterLatch = value;
 
-                this.MemoryMap.Write(this.InternalRegisters.v, value);
-                this.IncrementVRAMAddress();
+                // Palette RAM is inside the PPU and is written at once. Other writes are memory accesses of their own:
+                // v is latched a few dots later, then the write happens and v moves on (see StepPPUDATA).
+                if ((this.InternalRegisters.v & 0x3FFF) >= 0x3F00)
+                {
+                    this.MemoryMap.Write(this.InternalRegisters.v, value);
+                    this.IncrementVRAMAddress();
+                    return;
+                }
+
+                this.pendingWriteValue = value;
+                this.pendingWriteLatchDot = this.dotCount + ReadLatchDelay;
+                this.pendingWriteDot = this.dotCount + ReadDelay;
+                this.UpdateNextEventDot();
             };
 
             this.Registers.PPUDATA.ReadByteInsteadAction = (_, value) =>
@@ -509,9 +671,11 @@ namespace MICE.PPU.RicohRP2C02
 
                 this.lastPPUDATAReadWasPalette = false;
 
-                // The read returns the buffer; the buffer itself is refilled 2 dots later (see Step).
-                this.pendingReadBufferDot = this.dotCount + 2;
-                this.pendingReadBufferAddress = this.InternalRegisters.v;
+                // The read returns the buffer; the buffer itself is refilled a few dots later (see StepPPUDATA).
+                this.pendingReadLatchDot = this.dotCount + ReadLatchDelay;
+                this.pendingReadDot = this.dotCount + ReadDelay;
+                this.pendingReadAddress = this.InternalRegisters.v & 0x3FFF;
+                this.UpdateNextEventDot();
 
                 return this.MemoryMap.ReadBuffer;
             };
@@ -701,16 +865,25 @@ namespace MICE.PPU.RicohRP2C02
 
         /// <summary>
         /// Reads $2004. While rendering, the value comes from the sprite pipeline: $FF while secondary OAM is cleared
-        /// (dots 1-64), OAM at the evaluation's address on dots 65-256, and the OAM2 byte being read on dots 257-340.
+        /// (dots 1-64), the byte sprite evaluation last read or copied on dots 65-256, and the OAM2 byte being read on\r
+        /// dots 257-340.
         /// </summary>
         private byte ReadOAMData()
         {
             if (this.IsRenderingEnabled && this.ScanLine < 240)
             {
-                var cycle = this.Cycle;
-                if ((this.ScanLine >= 0 && cycle >= 1 && cycle <= 64) || cycle >= 257)
+                // The read overlaps the next dot, whose update of the OAM buffer it already sees.
+                var cycle = this.Cycle + 1;
+                var scanLine = this.ScanLine;
+                if (cycle > 340)
                 {
-                    return this.SpriteHandler.OAMCopyBuffer;
+                    cycle = 0;
+                    scanLine = scanLine == 239 ? 240 : scanLine + 1;
+                }
+
+                if (scanLine < 240 && (scanLine >= 0 || cycle >= 257 || cycle == 0))
+                {
+                    return this.SpriteHandler.PeekOAMBuffer(this.PrimaryOAM, this.SecondaryOAM, scanLine, cycle);
                 }
             }
 
@@ -718,6 +891,60 @@ namespace MICE.PPU.RicohRP2C02
         }
 
         private readonly PPURawMemoryMap rawMemoryMap;
+        private readonly bool[] corruptOAMRows = new bool[32];
+
+        /// <summary>
+        /// Rendering switched on or off during the pre-render or a visible line. Switching it off flags the OAM row the
+        /// sprite logic was addressing for corruption (and, during evaluation, moves OAMADDR on by 1); switching it back
+        /// on copies OAM row 0 (bytes 0-7) over the flagged rows.
+        /// </summary>
+        private void OnRenderingToggled(bool isEnabled)
+        {
+            if (isEnabled)
+            {
+                this.ApplyOAMCorruption();
+                return;
+            }
+
+            var cycle = this.Cycle;
+            if (cycle < 64)
+            {
+                this.corruptOAMRows[cycle >> 1] = true;
+            }
+            else if (cycle >= 256 && cycle < 320)
+            {
+                var step = (cycle - 256) & 0x07;
+                this.corruptOAMRows[(((cycle - 256) >> 3) * 4) + (step > 3 ? 3 : step)] = true;
+            }
+
+            if (cycle >= 65 && cycle <= 256)
+            {
+                var oamAddress = (byte)(this.Registers.OAMADDR.ReadInternal() + 1);
+                this.Registers.OAMADDR.WriteInternal(oamAddress);
+                this.SpriteHandler.SetEvaluationAddress(oamAddress);
+            }
+        }
+
+        private void ApplyOAMCorruption()
+        {
+            for (int row = 0; row < this.corruptOAMRows.Length; row++)
+            {
+                if (!this.corruptOAMRows[row])
+                {
+                    continue;
+                }
+
+                this.corruptOAMRows[row] = false;
+                if (row > 0)
+                {
+                    for (int i = 0; i < 8; i++)
+                    {
+                        this.PrimaryOAM[(row * 8) + i] = this.PrimaryOAM[i];
+                    }
+                }
+            }
+        }
+
         private bool preventVBlank;
         private bool skipDot;
         private bool renderingEnabled;
@@ -730,8 +957,30 @@ namespace MICE.PPU.RicohRP2C02
         /// </summary>
         private const int MaskWriteDelay = 2;
 
-        private long pendingReadBufferDot = -1;
-        private int pendingReadBufferAddress;
+        private bool isPPUDATAIncrementPending;
+        private long nextEventDot = long.MaxValue;
+        private long pendingWriteLatchDot = long.MaxValue;
+        private long pendingWriteDot = long.MaxValue;
+        private int pendingWriteAddress;
+        private byte pendingWriteValue;
+        private bool wasRenderingEnabled;
+        private ushort pendingVRAMAddress;
+        private long vramAddressApplyDot = long.MaxValue;
+
+        /// <summary>
+        /// Dots between the second $2006 write and v taking the new address (AccuracyCoin's Hybrid Addresses test).
+        /// </summary>
+        private const int VRAMAddressWriteDelay = 3;
+        private long pendingReadLatchDot = long.MaxValue;
+        private long pendingReadDot = long.MaxValue;
+        private int pendingReadAddress;
+
+        /// <summary>
+        /// Dots from a $2007 read to its ALE (address latch) and to its memory read, counted from where this emulator's
+        /// CPU access lands (AccuracyCoin's $2007 Stress test: the buffer takes the value of the fetch on that dot).
+        /// </summary>
+        private const int ReadLatchDelay = 3;
+        private const int ReadDelay = 5;
         private long dotCount;
         private long lastPPUDATAReadDot = long.MinValue / 2;
         private bool wasPPUDATAReadIgnored;
@@ -739,8 +988,6 @@ namespace MICE.PPU.RicohRP2C02
 
         private void HandleVerticalBlankLines()
         {
-            this.SpriteHandler.ClearSprites();
-
             // A $2002 read one clock earlier stops the flag (and NMI) for this frame.
             if (this.preventVBlank)
             {
@@ -761,8 +1008,11 @@ namespace MICE.PPU.RicohRP2C02
             }
             else
             {
+                // The second write copies t to v a few dots later.
                 this.InternalRegisters.t = (ushort)((this.InternalRegisters.t & 0xFF00) | value);
-                this.InternalRegisters.v = this.InternalRegisters.t;
+                this.pendingVRAMAddress = this.InternalRegisters.t;
+                this.vramAddressApplyDot = this.dotCount + VRAMAddressWriteDelay;
+                this.UpdateNextEventDot();
             }
 
             this.InternalRegisters.w = !this.InternalRegisters.w;

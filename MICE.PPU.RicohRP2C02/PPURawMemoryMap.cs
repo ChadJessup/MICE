@@ -95,6 +95,53 @@ namespace MICE.PPU.RicohRP2C02
         public byte ReadBuffer { get; set; }
 
         /// <summary>
+        /// Gets the PPU address bus. The low 8 pins are shared with the data bus, so after a read they hold the value read.
+        /// </summary>
+        public ushort BusAddress { get; private set; }
+
+        /// <summary>
+        /// Gets the octal latch: the low byte of the address, latched on an ALE dot and used by the read dot after it.
+        /// </summary>
+        public byte OctalLatch { get; private set; }
+
+        /// <summary>
+        /// Gets the value of the last read done through the bus.
+        /// </summary>
+        public byte LastReadValue { get; private set; }
+
+        /// <summary>
+        /// Gets or sets a value indicating whether a read and an ALE happen on the same dot, which keeps the octal latch
+        /// from taking the new address (the latch is in a feedback loop with the data bus).
+        /// </summary>
+        public bool IsLatchHeld { get; set; }
+
+        /// <summary>
+        /// First dot of a PPU memory access (ALE): the address goes on the bus and its low byte into the octal latch.
+        /// </summary>
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        public void Latch(int address)
+        {
+            this.BusAddress = (ushort)(address & 0x3FFF);
+            if (!this.IsLatchHeld)
+            {
+                this.OctalLatch = (byte)address;
+            }
+        }
+
+        /// <summary>
+        /// Second dot of a PPU memory access: reads from the high bits of <paramref name="address"/> (which follow their
+        /// source live) and the low byte held in the octal latch.
+        /// </summary>
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        public byte ReadLatched(int address)
+        {
+            var busAddress = (address & 0x3F00) | this.OctalLatch;
+            var value = this.ReadByte(busAddress);
+            this.BusAddress = (ushort)((busAddress & 0x3F00) | value);
+            this.LastReadValue = value;
+            return value;
+        }
+        /// <summary>
         /// Gets the palette RAM address ($3F00-$3F1F) an address in $3F00-$3FFF reads from, after mirroring.
         /// </summary>
         public static int GetPaletteAddress(int index)

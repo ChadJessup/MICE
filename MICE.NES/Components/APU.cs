@@ -120,6 +120,7 @@ namespace MICE.Nintendo.Components
         private int frameStep;
         private int frameCycle;
         private bool isFrameIRQInhibited;
+        private bool isFrameIRQClearPending;
         private int pendingFrameValue = -1;
         private int frameWriteDelay;
         private int blockFrameTick;
@@ -161,7 +162,7 @@ namespace MICE.Nintendo.Components
         /// <summary>
         /// Gets the state of the APU's IRQ output (frame counter or DMC).
         /// </summary>
-        public bool IRQLine => this.FrameIRQ || this.DMCIRQ;
+        public bool IRQLine => (this.FrameIRQ && !this.isFrameIRQInhibited) || this.DMCIRQ;
 
         /// <summary>
         /// Gets a value indicating whether the DMC wants a sample byte fetched (a DMC DMA).
@@ -226,6 +227,13 @@ namespace MICE.Nintendo.Components
         {
             this.Cycle++;
 
+            // A $4015 read clears the frame IRQ flag when the APU next goes from a "put" cycle to a "get" cycle.
+            if (this.isFrameIRQClearPending && (this.CPUCycle() & 1) == 0)
+            {
+                this.isFrameIRQClearPending = false;
+                this.FrameIRQ = false;
+            }
+
             this.StepFrameCounter();
             this.StepDMC();
 
@@ -241,10 +249,11 @@ namespace MICE.Nintendo.Components
 
             if (this.frameCycle >= Constants.StepCycles[this.frameMode][this.frameStep])
             {
-                // The 4-step mode raises the IRQ flag on its last 3 steps.
-                if (this.frameMode == 0 && !this.isFrameIRQInhibited && this.frameStep >= 3)
+                // The 4-step mode raises the IRQ flag on its last 3 steps. With IRQs inhibited the flag is still raised on
+                // the first 2 of them (it reads back as set), cleared on the last, and never reaches the IRQ line.
+                if (this.frameMode == 0 && this.frameStep >= 3)
                 {
-                    this.FrameIRQ = true;
+                    this.FrameIRQ = !this.isFrameIRQInhibited || this.frameStep < 5;
                 }
 
                 if (Constants.HalfFrameSteps[this.frameMode][this.frameStep] && this.blockFrameTick == 0)
@@ -396,7 +405,7 @@ namespace MICE.Nintendo.Components
                 status |= 0x80;
             }
 
-            this.FrameIRQ = false;
+            this.isFrameIRQClearPending = true;
 
             return status;
         }

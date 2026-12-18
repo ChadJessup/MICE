@@ -33,6 +33,9 @@ namespace MICE.PPU.RicohRP2C02.Handlers
         private byte fetchY;
         private byte fetchTile;
         private byte fetchAttributes;
+        private byte fetchPatternLow;
+        private int fetchPatternAddress;
+        private bool fetchIsInRange;
         private byte oamCopyBuffer;
         private bool isSpriteInRange;
         private bool isOAMCopyDone;
@@ -50,6 +53,7 @@ namespace MICE.PPU.RicohRP2C02.Handlers
         // Slots with pattern data left are clocked every dot. The rest can't output anything, so they're only brought up
         // to date (their X counter and counting flag) when they're reloaded or at dot 339: see CatchUpSlot.
         private int busySlots;
+        private bool isShiftPending;
         private long pixelClock;
         private readonly long[] slotIdleSince = new long[Constants.MaxSpritesOnLine];
 
@@ -162,12 +166,9 @@ namespace MICE.PPU.RicohRP2C02.Handlers
         {
             if (this.isOAMCopyDone)
             {
+                // Evaluation is over: the even-dot write to OAM2 becomes a read of it.
                 this.oamAddressHigh = (this.oamAddressHigh + 1) & 0x3F;
-                if (this.isOAM2Overflowed)
-                {
-                    this.oamCopyBuffer = secondaryOAM[this.oam2Address];
-                }
-
+                this.oamCopyBuffer = secondaryOAM[this.oam2Address];
                 return;
             }
 
@@ -267,6 +268,15 @@ namespace MICE.PPU.RicohRP2C02.Handlers
         }
 
         /// <summary>
+        /// Points sprite evaluation at a new OAM address (rendering being disabled mid-evaluation moves it on).
+        /// </summary>
+        public void SetEvaluationAddress(byte oamAddress)
+        {
+            this.oamAddressHigh = (oamAddress >> 2) & 0x3F;
+            this.oamAddressLow = oamAddress & 0x03;
+        }
+
+        /// <summary>
         /// Moves the OAM2 address on. Once it wraps past the last byte the "OAM2 overflowed" flag freezes it at 0, until
         /// rendering clears the flag on dot 63, 255 or 339.
         /// </summary>
@@ -311,7 +321,19 @@ namespace MICE.PPU.RicohRP2C02.Handlers
                     this.fetchAttributes = this.oamCopyBuffer;
                     break;
                 case 3:
-                    this.LoadSlot(scanline, (cycle - 257) >> 3, this.fetchY, this.fetchTile, this.fetchAttributes, this.oamCopyBuffer);
+                    this.PrepareSlot(scanline, this.fetchY, this.fetchTile, this.fetchAttributes);
+                    break;
+                case 4:
+                    this.ppuMemoryMap.Latch(this.fetchPatternAddress);
+                    break;
+                case 5:
+                    this.fetchPatternLow = this.ppuMemoryMap.ReadLatched(this.fetchPatternAddress);
+                    break;
+                case 6:
+                    this.ppuMemoryMap.Latch(this.fetchPatternAddress + 8);
+                    break;
+                case 7:
+                    this.LoadSlot((cycle - 257) >> 3, this.ppuMemoryMap.ReadLatched(this.fetchPatternAddress + 8), this.oamCopyBuffer);
                     break;
             }
 
@@ -335,52 +357,55 @@ namespace MICE.PPU.RicohRP2C02.Handlers
         }
 
         /// <summary>
-        /// Loads output slot <paramref name="slot"/> and fetches its pattern.
+        /// Works out the pattern address of the sprite just read from OAM2 (its pattern is read on the next 4 dots).
         /// </summary>
-        private void LoadSlot(int scanline, int slot, byte spriteY, byte tile, byte attributes, byte spriteX)
+        private void PrepareSlot(int scanline, byte spriteY, byte tile, byte attributes)
         {
             // The range check is redone here. The pre-render line counts as line 261 & 255 = 5, so stale secondary OAM
             // (from line 239, or from before rendering was disabled) can put a sprite on line 0.
             var height = this.IsSmallSprites ? 8 : 16;
             var row = (scanline < 0 ? 261 & 0xFF : scanline) - spriteY;
-            var isInRange = row >= 0 && row < height;
+            this.fetchIsInRange = row >= 0 && row < height;
 
-            if (!isInRange)
+            if (!this.fetchIsInRange)
             {
                 // Unused slots fetch tile $FF and stay transparent.
                 tile = 0xFF;
                 row = 0;
-                attributes = 0;
             }
             else if ((attributes & 0x80) != 0)
             {
                 row = height - 1 - row;
             }
 
-            int address;
             if (height == 8)
             {
-                address = (this.IsSpritePatternTableAddress1000 ? 0x1000 : 0x0000) + (tile * 16) + row;
+                this.fetchPatternAddress = (this.IsSpritePatternTableAddress1000 ? 0x1000 : 0x0000) + (tile * 16) + row;
             }
             else
             {
-                address = ((tile & 0x01) * 0x1000) + ((tile & 0xFE) * 16) + (row < 8 ? row : 16 + row - 8);
+                this.fetchPatternAddress = ((tile & 0x01) * 0x1000) + ((tile & 0xFE) * 16) + (row < 8 ? row : 16 + row - 8);
             }
+        }
 
-            var low = this.ppuMemoryMap.ReadByte(address);
-            var high = this.ppuMemoryMap.ReadByte(address + 8);
-
-            if (!isInRange)
+        /// <summary>
+        /// Loads output slot <paramref name="slot"/> once its pattern has been read.
+        /// </summary>
+        private void LoadSlot(int slot, byte high, byte spriteX)
+        {
+            var low = this.fetchPatternLow;
+            var attributes = this.fetchAttributes;
+            if (!this.fetchIsInRange)
             {
                 low = 0;
                 high = 0;
+                attributes = 0;
             }
             else if ((attributes & 0x40) != 0)
             {
                 low = ReverseBits(low);
                 high = ReverseBits(high);
             }
-
             this.CatchUpSlot(slot);
             this.slotPatternLow[slot] = low;
             this.slotPatternHigh[slot] = high;
@@ -400,6 +425,16 @@ namespace MICE.PPU.RicohRP2C02.Handlers
         /// <summary>
         /// Dot 339 while rendering: every slot goes back to counting down its X position.
         /// </summary>
+        /// <summary>
+        /// Clears the "OAM2 overflowed" flag (rendering on dot 63, 255 or 339 of any rendered line).
+        /// </summary>
+        public void ClearOAM2Overflow() => this.isOAM2Overflowed = false;
+
+        /// <summary>
+        /// The pre-render line skipped its last dot: line 0's first pixel shifts every sprite slot.
+        /// </summary>
+        public void OnDotSkipped() => this.isShiftPending = true;
+
         public void StartCounting()
         {
             for (int i = 0; i < Constants.MaxSpritesOnLine; i++)
@@ -453,6 +488,11 @@ namespace MICE.PPU.RicohRP2C02.Handlers
             isSpriteZero = false;
             this.pixelClock++;
 
+            // After the pre-render line skipped its last dot, the first pixel of line 0 shifts every slot once: each
+            // sprite's first pixel shows at x=0 and the rest one pixel left of where they belong.
+            var isForcedShift = this.isShiftPending;
+            this.isShiftPending = false;
+
             for (int busy = this.busySlots; busy != 0; busy &= busy - 1)
             {
                 var i = System.Numerics.BitOperations.TrailingZeroCount(busy);
@@ -462,10 +502,15 @@ namespace MICE.PPU.RicohRP2C02.Handlers
                     {
                         // X counters keep counting even during forced blank.
                         this.slotCounter[i]--;
-                        continue;
+                        if (!(isForcedShift && isRendering))
+                        {
+                            continue;
+                        }
                     }
-
-                    this.slotCounting[i] = false;
+                    else
+                    {
+                        this.slotCounting[i] = false;
+                    }
                 }
 
                 if (!isRendering)
@@ -504,10 +549,42 @@ namespace MICE.PPU.RicohRP2C02.Handlers
         /// </summary>
         public byte OAMCopyBuffer => this.oamCopyBuffer;
 
-        public void ClearSprites()
+        /// <summary>
+        /// Gets the OAM buffer as a CPU read overlapping dot <paramref name="cycle"/> sees it: that dot's update of the
+        /// buffer has already happened (clearing loads $FF, evaluation's odd dots read OAM, sprite fetch and the dots after
+        /// it read OAM2).
+        /// </summary>
+        public byte PeekOAMBuffer(OAM primaryOAM, OAM secondaryOAM, int scanline, int cycle)
         {
-            this.isSpriteZeroInSlot0 = false;
+            if (scanline >= 0 && cycle >= 1 && cycle <= 64)
+            {
+                return 0xFF;
+            }
+
+            if (scanline >= 0 && cycle >= 65 && cycle <= 256)
+            {
+                if (cycle == 65)
+                {
+                    return primaryOAM[this.registers.OAMADDR.ReadInternal()];
+                }
+
+                if ((cycle & 1) == 1)
+                {
+                    return primaryOAM[(this.oamAddressHigh << 2) | (this.oamAddressLow & 0x03)];
+                }
+
+                return this.isOAMCopyDone || this.isOAM2Overflowed ? secondaryOAM[this.oam2Address] : this.oamCopyBuffer;
+            }
+
+            if (cycle >= 257)
+            {
+                return secondaryOAM[cycle == 257 ? 0 : this.oam2Address];
+            }
+
+            return this.oamCopyBuffer;
         }
+
+
 
         private static byte ReverseBits(byte value)
         {
