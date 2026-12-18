@@ -734,11 +734,12 @@ namespace MICE.CPU.MOS6502
         }
 
         // LXA (aka immediate LAX, ATX, OAL) is unstable like ANE: A is ORed with a chip-dependent "magic" constant before
-        // the AND, and the result goes to both A and X. $EE, as for ANE, is what the single-step tests expect.
+        // the AND, and the result goes to both A and X. On the NES's 2A03 the constant is $FF (A = X = operand): blargg's
+        // hardware-verified instr_test checks that. (Tom Harte's single-step tests model $EE instead, so they disagree here.)
         [MOS6502Opcode(0xAB, "LXA", AddressingModes.Immediate, timing: 2, length: 2, unofficial: true)]
         public void LXA(OpcodeContainer container, ushort address)
         {
-            var value = (byte)((CPU.Registers.A | 0xEE) & CPU.ReadByteAt(address));
+            var value = (byte)((CPU.Registers.A | 0xFF) & CPU.ReadByteAt(address));
 
             this.WriteByteToRegister(CPU.Registers.A, value, S: true, Z: true);
             this.WriteByteToRegister(CPU.Registers.X, value, S: true, Z: true);
