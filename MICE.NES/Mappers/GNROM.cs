@@ -11,7 +11,8 @@ namespace MICE.Nintendo.Mappers
         // private int programBank;
         // private int characterBank;
 
-        public GNROM(NESCartridge cartridge)
+        // TODO(port): GNROM bank switching isn't implemented; ReadByte returns 0, so GNROM games show a blank screen.
+        public GNROM(NESCartridge cartridge, MemoryMapperIds memoryMapperIds = MemoryMapperIds.GNROM)
             : base(cartridge, MemoryMapperIds.GNROM)
         {
         }

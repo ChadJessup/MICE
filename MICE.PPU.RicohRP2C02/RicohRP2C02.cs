@@ -104,7 +104,11 @@ namespace MICE.PPU.RicohRP2C02
             set => this.Registers.PPUCTRL.SetBit(7, value);
         }
 
-        public bool ShouldNMInterrupt { get; set; }
+        /// <summary>
+        /// Gets the state of the PPU's NMI output line: high while the VBlank flag is set and NMI is enabled in PPUCTRL.
+        /// The CPU triggers an NMI on the line's rising edge.
+        /// </summary>
+        public bool ShouldNMInterrupt => this.IsVBlank && this.WasNMIRequested;
 
         /// <summary>
         /// Gets or sets a value when in a VBlank period.
@@ -146,7 +150,8 @@ namespace MICE.PPU.RicohRP2C02
         /// </summary>
         public bool IsFrameEven => this.FrameNumber % 2 == 0;
 
-        public bool IsRenderingEnabled => this.BackgroundHandler.ShowBackground || this.SpriteHandler.ShowSprites;
+        // PPUMASK bit 3 (show background) or bit 4 (show sprites).
+        public bool IsRenderingEnabled => (this.Registers.PPUMASK.ReadInternal() & 0x18) != 0;
 
         public bool IsPreRenderLine => this.ScanLine == -1;
         public bool IsVisibleLine => this.ScanLine >= 0 && this.ScanLine <= 239;
@@ -166,12 +171,10 @@ namespace MICE.PPU.RicohRP2C02
 
         public bool ShouldSetVBlank => this.IsPostRenderLine && this.Cycle == 1;
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int Step()
         {
-            ++this.Cycle;
-
-            if (this.OnFinalCycleOnLine())
+            // A scanline is 341 dots (0-340).
+            if (++this.Cycle > 340)
             {
                 this.ScanLine++;
 
@@ -185,70 +188,99 @@ namespace MICE.PPU.RicohRP2C02
                 {
                     this.ScanLine = -1;
                 }
-                else if (this.ScanLine == 0)
+                else if (this.ScanLine == 0 && this.FrameNumber % 2 != 0 && this.IsRenderingEnabled)
                 {
-                    this.Cycle = this.IsRenderingEnabled
-                     ? this.FrameNumber % 2 == 0 ? 0 : 1
-                     : 0;
+                    // Odd frames with rendering enabled are one dot shorter.
+                    this.Cycle = 1;
                 }
             }
 
-            if (this.IsPreRenderLine && this.Cycle == 1)
+            var cycle = this.Cycle;
+            var scanLine = this.ScanLine;
+
+            // Post-render line and vertical blank (240-260).
+            if (scanLine >= 240)
+            {
+                if (scanLine == 241 && cycle == 1)
+                {
+                    this.HandleVerticalBlankLines();
+                }
+
+                return 0;
+            }
+
+            // Pre-render (-1) and visible (0-239) lines.
+            var isRenderingEnabled = this.IsRenderingEnabled;
+
+            if (scanLine >= 0)
+            {
+                if (cycle >= 1 && cycle <= 256)
+                {
+                    if (isRenderingEnabled)
+                    {
+                        this.DrawPixel(cycle - 1, scanLine);
+                    }
+                    else
+                    {
+                        this.DrawBackdrop(cycle - 1, scanLine);
+                    }
+
+                    if (cycle == 64)
+                    {
+                        this.SecondaryOAM.Data.Clear(0xFF);
+                    }
+                }
+                else if (cycle == 257)
+                {
+                    // Sprites are evaluated at the end of a line for the next line,
+                    // which is why sprites appear one line below their OAM Y coordinate.
+                    if (isRenderingEnabled)
+                    {
+                        this.SpriteHandler.EvaluateSpritesOnScanline(this.PrimaryOAM, scanLine, cycle);
+                    }
+                    else
+                    {
+                        this.SpriteHandler.ClearSprites();
+                    }
+                }
+            }
+            else if (cycle == 1)
             {
                 this.IsVBlank = false;
                 this.SpriteHandler.WasSprite0Hit = false;
                 this.SpriteHandler.WasSpriteOverflow = false;
             }
 
-            if (this.IsVisibleLine)
+            if (!isRenderingEnabled)
             {
-                if (this.IsRenderingEnabled && this.IsVisibleCycle)
-                {
-                    this.DrawPixel(this.Cycle - 1, this.ScanLine);
-                }
-
-                if (this.Cycle == 64)
-                {
-                    this.SecondaryOAM.Data.Clear(0xFF);
-                }
-
-                if (this.Cycle == 140 && (this.BackgroundHandler.ShowBackground || this.SpriteHandler.ShowSprites))
-                {
-                    this.SpriteHandler.EvaluateSpritesOnScanline(this.PrimaryOAM, this.ScanLine, this.Cycle);
-                }
+                return 0;
             }
 
-            if (this.ScanLine == 241 && this.Cycle == 0)
-            {
-                this.HandleVerticalBlankLines();
-            }
-
-            if (this.ScanLine <= 240 && this.Cycle >= 257 && this.Cycle <= 320)
+            // OAMADDR is reset during sprite tile loading, but only while rendering.
+            if (cycle >= 257 && cycle <= 320)
             {
                 this.Registers.OAMADDR.WriteInternal(0);
             }
 
-            if (this.ShouldFetch)
+            if ((cycle >= 1 && cycle <= 256) || (cycle >= 321 && cycle <= 336))
             {
                 this.Fetch();
+
+                if ((cycle & 0x07) == 0)
+                {
+                    this.ScrollHandler.IncrementCoarseX();
+                }
             }
 
-            if (this.ShouldIncrementHorizontal)
-            {
-                this.ScrollHandler.IncrementCoarseX();
-            }
-
-            if (this.ShouldIncrementVertical)
+            if (cycle == 256)
             {
                 this.ScrollHandler.IncrementCoarseY();
             }
-
-            if (this.ShouldCopyHorizontalBits)
+            else if (cycle == 257)
             {
                 this.ScrollHandler.CopyHorizontalBits();
             }
-
-            if (this.ShouldCopyVertical)
+            else if (scanLine == -1 && cycle >= 280 && cycle <= 304)
             {
                 this.ScrollHandler.CopyVerticalBits();
             }
@@ -287,7 +319,12 @@ namespace MICE.PPU.RicohRP2C02
 
 
             this.Registers.PPUDATA.ReadShortInsteadAction = (_, value) => this.InternalRegisters.v;
-            this.Registers.PPUDATA.AfterReadAction = (_, value) => this.InternalRegisters.v += (ushort)this.VRAMAddressIncrement;
+            this.Registers.PPUDATA.AfterReadAction = (_, value) =>
+            {
+                // Reads refresh the I/O latch too (open bus repeats the last value transferred).
+                this.RegisterLatch = value;
+                this.InternalRegisters.v += (ushort)this.VRAMAddressIncrement;
+            };
             this.Registers.PPUDATA.AfterWriteAction = (_, value) =>
             {
                 this.RegisterLatch = value;
@@ -298,7 +335,7 @@ namespace MICE.PPU.RicohRP2C02
 
             this.Registers.PPUDATA.ReadByteInsteadAction = (_, value) =>
             {
-                if (this.InternalRegisters.v >= 0x3F00 && this.InternalRegisters.v <= 0x3FFF)
+                if ((this.InternalRegisters.v & 0x3FFF) >= 0x3F00)
                 {
                     var paletteByte = this.MemoryMap.ReadByte(this.InternalRegisters.v);
                     this.MemoryMap.ReadBuffer = this.MemoryMap.ReadByte((ushort)(this.InternalRegisters.v - 0x1000));
@@ -318,10 +355,22 @@ namespace MICE.PPU.RicohRP2C02
             {
                 this.InternalRegisters.w = true;
                 this.IsVBlank = false;
+
+                // The 3 status bits are driven onto the bus, the low 5 bits stay from the latch.
+                this.RegisterLatch = (byte)((this.RegisterLatch & 0x1F) | (value & 0xE0));
+
+                // Clearing VBlank here drops the NMI line. Reading within a clock or two of VBlank being set clears it
+                // before the CPU samples the line, which is how the hardware suppresses that NMI.
             };
 
             this.Registers.PPUSTATUS.ReadByteInsteadAction = (_, value) =>
             {
+                // Reading one clock before VBlank is set reads it as clear, and the flag and NMI never happen that frame.
+                if (this.ScanLine == 241 && this.Cycle == 0)
+                {
+                    this.preventVBlank = true;
+                }
+
                 byte result = (byte)(this.RegisterLatch & 0b00011111);
 
                 if (this.SpriteHandler.WasSpriteOverflow)
@@ -346,12 +395,13 @@ namespace MICE.PPU.RicohRP2C02
             this.Registers.OAMADDR.AfterWriteAction = (_, value) => this.RegisterLatch = value;
 
             this.Registers.OAMDATA.ReadByteInsteadAction = (_, value) => this.PrimaryOAM[this.Registers.OAMADDR.ReadInternal()];
+            this.Registers.OAMDATA.AfterReadAction = (_, value) => this.RegisterLatch = value;
             this.Registers.OAMDATA.AfterWriteAction = (_, value) =>
             {
                 this.RegisterLatch = value;
 
                 byte oamADDR = this.Registers.OAMADDR.ReadInternal();
-                this.PrimaryOAM[this.Registers.OAMADDR.ReadInternal()] = value;
+                this.WriteOAM(oamADDR, value);
                 this.Registers.OAMADDR.WriteInternal(++oamADDR);
             };
 
@@ -376,25 +426,20 @@ namespace MICE.PPU.RicohRP2C02
             this.ScanLine = -1;
             this.Cycle = 340;
 
+            // Palette RAM isn't cleared at power-on; these are the values blargg's NES had (power_up_palette test).
+            for (int i = 0; i < PowerUpPalette.Length; i++)
+            {
+                this.MemoryMap.Write(0x3F00 + i, PowerUpPalette[i]);
+            }
+
             this.ClearOutput();
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private bool OnFinalCycleOnLine()
+        private static readonly byte[] PowerUpPalette =
         {
-            return this.Cycle > 339;
-
-            bool isFinalCycle = this.ScanLine == 261 && this.BackgroundHandler.ShowBackground && !this.IsFrameEven
-                ? this.Cycle == 340
-                : this.Cycle == 341;
-
-            if (isFinalCycle)
-            {
-
-            }
-
-            return isFinalCycle;
-        }
+            0x09, 0x01, 0x00, 0x01, 0x00, 0x02, 0x02, 0x0D, 0x08, 0x10, 0x08, 0x24, 0x00, 0x00, 0x04, 0x2C,
+            0x09, 0x01, 0x34, 0x03, 0x00, 0x04, 0x00, 0x14, 0x08, 0x3A, 0x00, 0x02, 0x00, 0x20, 0x2C, 0x08,
+        };
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private void DrawPixel(int x, int y)
@@ -404,10 +449,21 @@ namespace MICE.PPU.RicohRP2C02
 
             byte muxedPixel = PixelMuxer.MuxPixel(drawnSprite, backgroundPixel, BackgroundHandler.CurrentTile);
 
-            this.ScreenData[(y * Constants.NTSCWidth) + x] = muxedPixel;
+            this.ScreenData[(y * Constants.NTSCWidth) + x] = this.ApplyGrayScale(muxedPixel);
 
-            this.HandleSprite0Hit(x, y, backgroundPixel, drawnSprite);
+            this.HandleSprite0Hit(x, y, drawnSprite);
         }
+
+        /// <summary>
+        /// With rendering disabled the PPU outputs the backdrop color (palette entry $3F00).
+        /// </summary>
+        private void DrawBackdrop(int x, int y)
+            => this.ScreenData[(y * Constants.NTSCWidth) + x] = this.ApplyGrayScale(this.PaletteHandler.UniversalBackgroundColor);
+
+        // PPUMASK bit 0: grayscale keeps only the brightness column of the palette.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private byte ApplyGrayScale(byte color)
+            => (this.Registers.PPUMASK.ReadInternal() & 0x01) != 0 ? (byte)(color & 0x30) : color;
 
         private void Fetch()
         {
@@ -433,20 +489,39 @@ namespace MICE.PPU.RicohRP2C02
             }
         }
 
+        /// <summary>
+        /// Writes a byte of OAM. Bits 2-4 of a sprite's attribute byte don't exist in OAM and read back as 0.
+        /// </summary>
+        public void WriteOAM(byte address, byte value)
+            => this.PrimaryOAM[address] = (address & 0x03) == 0x02 ? (byte)(value & 0xE3) : value;
+
+        private bool preventVBlank;
+
         private void HandleVerticalBlankLines()
         {
-            this.IsVBlank = true;
             this.SpriteHandler.ClearSprites();
 
-            if (this.WasNMIRequested)
+            // A $2002 read one clock earlier stops the flag (and NMI) for this frame.
+            if (this.preventVBlank)
             {
-                this.ShouldNMInterrupt = true;
+                this.preventVBlank = false;
+                return;
             }
+
+            // Raises the NMI line if NMI is enabled.
+            this.IsVBlank = true;
         }
 
-        private void HandleSprite0Hit(int x, int y, byte backgroundPixel, (byte spritePixel, Sprite sprite) drawnSprite)
+        private void HandleSprite0Hit(int x, int y, (byte spritePixel, Sprite sprite) drawnSprite)
         {
+            // Sprite 0 hit: an opaque pixel of sprite 0 over an opaque background pixel, never at x=255,
+            // only with both layers shown, and not in the left 8 pixels if either layer is clipped there.
             if (this.SpriteHandler.WasSprite0Hit || x == 255)
+            {
+                return;
+            }
+
+            if (drawnSprite.sprite == null || !drawnSprite.sprite.IsSpriteZero)
             {
                 return;
             }
@@ -456,20 +531,17 @@ namespace MICE.PPU.RicohRP2C02
                 return;
             }
 
-            if (BackgroundHandler.CurrentTile?.IsTransparentPixel ?? false || drawnSprite.spritePixel % 4 == 0)
+            if (x <= 7 && (!this.BackgroundHandler.DrawLeft8BackgroundPixels || !this.SpriteHandler.DrawLeft8SpritePixels))
             {
                 return;
             }
 
-            if (x <= 7 && this.Registers.PPUMASK.ReadInternal() != 0x1e)
+            if (this.BackgroundHandler.CurrentTile.IsTransparentPixel)
             {
                 return;
             }
 
-            this.SpriteHandler.WasSprite0Hit =
-                drawnSprite.sprite?.IsSpriteZero ?? false
-                && (backgroundPixel != 0x00
-                && drawnSprite.spritePixel != 0x00);
+            this.SpriteHandler.WasSprite0Hit = true;
         }
 
         private void UpdatePPUAddress(byte value)

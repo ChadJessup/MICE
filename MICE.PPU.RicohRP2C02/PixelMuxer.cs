@@ -39,16 +39,22 @@ namespace MICE.PPU.RicohRP2C02
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static byte MuxPixel((byte pixel, Sprite sprite) drawnSprite, byte backgroundPixel, Tile backgroundTile)
         {
-            return backgroundPixel switch
+            var sprite = drawnSprite.sprite;
+
+            // No sprite, or a transparent sprite pixel: the background shows.
+            if (sprite is null || sprite.IsTransparentPixel)
             {
-                var _ when drawnSprite.sprite is null => backgroundPixel,
-                var _ when drawnSprite.sprite.IsTransparentPixel && backgroundTile.IsTransparentPixel => backgroundPixel,
-                var _ when backgroundTile.IsTransparentPixel => drawnSprite.pixel,
-                var _ when drawnSprite.sprite.IsTransparentPixel => backgroundPixel,
-                var _ when drawnSprite.sprite.IsBehindBackground => backgroundPixel,
-                var _ when !drawnSprite.sprite.IsTransparentPixel && !drawnSprite.sprite.IsBehindBackground => drawnSprite.pixel,
-                _ => backgroundPixel,
-            };
+                return backgroundPixel;
+            }
+
+            // An opaque sprite pixel wins over a transparent background pixel.
+            if (backgroundTile.IsTransparentPixel)
+            {
+                return drawnSprite.pixel;
+            }
+
+            // Both opaque: the sprite's priority bit decides.
+            return sprite.IsBehindBackground ? backgroundPixel : drawnSprite.pixel;
         }
     }
 }

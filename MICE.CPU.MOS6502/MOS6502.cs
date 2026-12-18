@@ -151,12 +151,23 @@ namespace MICE.CPU.MOS6502
 
         public OpcodeContainer CurrentOpcode { get; private set; }
 
-        private Action cycleComplete;
+        private static readonly Action NoAction = () => { };
 
-        public void PowerOn(Action cycleComplete)
+        private Action cycleStart;
+        private Action cycleEnd;
+
+        public void PowerOn(Action cycleComplete) => this.PowerOn(cycleComplete, NoAction);
+
+        /// <summary>
+        /// Powers on the CPU.
+        /// </summary>
+        /// <param name="cycleStart">Runs at the start of every CPU cycle, before that cycle's memory access.</param>
+        /// <param name="cycleEnd">Runs at the end of every CPU cycle, after that cycle's memory access.</param>
+        public void PowerOn(Action cycleStart, Action cycleEnd)
         {
             this.IsPowered = true;
-            this.cycleComplete = cycleComplete;
+            this.cycleStart = cycleStart;
+            this.cycleEnd = cycleEnd;
             this.Reset();
         }
 
@@ -205,7 +216,11 @@ namespace MICE.CPU.MOS6502
             {
                 this.HandleInterruptRequest(InterruptType.NMI, this.Registers.PC);
 
-                Log.Verbose(" - [NMI - Cycle: {currentCycle}]", this.CurrentCycle);
+                if (MOS6502.IsDebug)
+                {
+                    Log.Verbose(" - [NMI - Cycle: {currentCycle}]", this.CurrentCycle);
+                }
+
                 return true;
             }
 
@@ -214,13 +229,12 @@ namespace MICE.CPU.MOS6502
 
         public int FetchInstruction()
         {
-            this.LastAccessedAddress = "";
-            this.StartCycle = this.CurrentCycle + 1;
-
-            if (this.StartCycle == 101)
+            if (MOS6502.IsDebug)
             {
-
+                this.LastAccessedAddress = "";
             }
+
+            this.StartCycle = this.CurrentCycle + 1;
 
             this.LastPC = this.Registers.PC.Read();
 
@@ -231,11 +245,15 @@ namespace MICE.CPU.MOS6502
             return 1;
         }
 
+        /// <summary>
+        /// Spends a CPU cycle that doesn't access memory (or whose access has no side effects).
+        /// </summary>
         public void CycleFinished()
         {
             ++this.CurrentCycle;
 
-            this.cycleComplete();
+            this.cycleStart();
+            this.cycleEnd();
         }
 
         public int DecodeInstruction()
@@ -257,8 +275,11 @@ namespace MICE.CPU.MOS6502
         public void SetPCTo(ushort address) => this.Registers.PC.Write(address);
         public void WriteByteAt(ushort address, byte value)
         {
-            this.CycleFinished();
+            ++this.CurrentCycle;
+
+            this.cycleStart();
             this.MemoryMap.Write(address, value);
+            this.cycleEnd();
         }
 
         public void IncrementPC(int count = 1) => this.Registers.PC.Write((ushort)(this.Registers.PC + count));
@@ -269,26 +290,44 @@ namespace MICE.CPU.MOS6502
         public byte ReadNextByte(bool isCycle = true) => this.ReadByteAt(this.Registers.PC, isCycle);
         public byte ReadByteAt(ushort address, bool isCycle = true)
         {
-            if (isCycle)
+            if (!isCycle)
             {
-                this.CycleFinished();
+                return this.MemoryMap.ReadByte(address);
             }
 
-            return this.MemoryMap.ReadByte(address);
+            ++this.CurrentCycle;
+
+            this.cycleStart();
+            var value = this.MemoryMap.ReadByte(address);
+            this.cycleEnd();
+
+            return value;
         }
 
-        public void HandleInterruptRequest(InterruptType interruptType, ushort returnAddress)
+        public void HandleInterruptRequest(InterruptType interruptType, ushort returnAddress, bool isBreak = false)
         {
             // Interrupts take up 7 cycles...
+            if (isBreak)
+            {
+                // BRK already spent 2 cycles on its opcode fetch and padding byte read.
+                this.StackPushByte((byte)(returnAddress >> 8));
+                this.StackPushByte((byte)(returnAddress & 0xFF));
+            }
+            else
+            {
+                // Initial fetch of vector...
+                this.CycleFinished();
 
-            // Initial fetch of vector...
-            this.CycleFinished();
+                // Push return address to stack...usually PC.
+                this.StackPushShort(returnAddress);
+            }
 
-            // Push return address to stack...usually PC.
-            this.StackPushShort(returnAddress);
+            // Push P to stack. The B flag only exists in this pushed copy (set for BRK/PHP, clear for NMI/IRQ),
+            // and bit 5 always reads as set.
+            var status = (byte)(((this.Registers.P.ReadInternal() | 0x20) & ~0x10) | (isBreak ? 0x10 : 0x00));
+            this.StackPushByte(status);
 
-            // Push P to stack...
-            this.StackPushByte(this.Registers.P);
+            this.AreInterruptsDisabled = true;
 
             // Set PC to Interrupt vector.
             this.Registers.PC.Write(this.ReadShortAt(this.InterruptOffsets[interruptType]));

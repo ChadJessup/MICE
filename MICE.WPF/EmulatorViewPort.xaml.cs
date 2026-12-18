@@ -31,7 +31,8 @@ namespace MICE.WPF
             this.bitmap = new WriteableBitmap(256, 240, 96, 96, PixelFormats.Indexed8, this.GetPalette());
 
             this.dispatcherTimer.Tick += new EventHandler(this.TimerTick);
-            this.dispatcherTimer.Interval = new TimeSpan(0, 0, 0, 0, 60 / 1000);
+            // Redraw at the NES frame rate (60 / 1000 was integer division, so the interval was 0 ms).
+            this.dispatcherTimer.Interval = TimeSpan.FromMilliseconds(1000.0 / 60.0);
 
             this.image.Source = this.bitmap;
 

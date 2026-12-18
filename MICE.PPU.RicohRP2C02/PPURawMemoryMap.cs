@@ -54,11 +54,114 @@ namespace MICE.PPU.RicohRP2C02
 
             // Mirrors
             this.Add(new MirroredMemory(0x4000, 0xFFFF, 0x0000, 0x3FFF, this, "Mirrored PPU"));
+
+            this.patternTables = new[]
+            {
+                this.GetMemorySegment<PatternTable>("Pattern Table 0"),
+                this.GetMemorySegment<PatternTable>("Pattern Table 1"),
+            };
+
+            this.nametables = new[]
+            {
+                this.GetMemorySegment<Nametable>("Name Table 0"),
+                this.GetMemorySegment<Nametable>("Name Table 1"),
+                this.GetMemorySegment<Nametable>("Name Table 2"),
+                this.GetMemorySegment<Nametable>("Name Table 3"),
+            };
+
+            // Palette RAM is 32 bytes at $3F00, where $3F10/$3F14/$3F18/$3F1C mirror $3F00/$3F04/$3F08/$3F0C.
+            this.palettes = new Palette[32];
+            foreach (var palette in this.GetMemorySegments<Palette>())
+            {
+                for (int address = palette.Range.Min; address <= palette.Range.Max; address++)
+                {
+                    this.palettes[address & 0x1F] = palette;
+                }
+            }
+
+            for (int i = 0x10; i < 0x20; i += 4)
+            {
+                this.palettes[i] = this.palettes[i - 0x10];
+            }
         }
+
+        private readonly PatternTable[] patternTables;
+        private readonly Nametable[] nametables;
+        private readonly Palette[] palettes;
 
         /// <summary>
         /// Gets or sets the read buffer that is buffered by certain PPU Reads/Writes.
         /// </summary>
         public byte ReadBuffer { get; set; }
+
+        /// <summary>
+        /// Gets the palette RAM address ($3F00-$3F1F) an address in $3F00-$3FFF reads from, after mirroring.
+        /// </summary>
+        public static int GetPaletteAddress(int index)
+        {
+            index &= 0x1F;
+
+            // Sprite palette entry 0 mirrors the matching background entry.
+            if ((index & 0x13) == 0x10)
+            {
+                index &= 0x0F;
+            }
+
+            return 0x3F00 | index;
+        }
+
+        // Decodes PPU addresses directly instead of searching the memory segments for each byte.
+        public override byte ReadByte(int index)
+        {
+            index &= 0x3FFF;
+
+            if (index < 0x2000)
+            {
+                return this.patternTables[index >> 12].ReadByte(index);
+            }
+
+            if (index < 0x3F00)
+            {
+                // $3000-$3EFF mirrors $2000-$2EFF.
+                index = 0x2000 | (index & 0x0FFF);
+                return this.nametables[(index >> 10) & 0x03].ReadByte(index);
+            }
+
+            return this.ReadPalette(index);
+        }
+
+        /// <summary>
+        /// Reads palette RAM ($3F00-$3FFF, with mirroring).
+        /// </summary>
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        public byte ReadPalette(int index)
+        {
+            index = GetPaletteAddress(index);
+            var palette = this.palettes[index & 0x1F];
+            return palette.Data[index - palette.Range.Min];
+        }
+
+        public override void Write(int index, byte value)
+        {
+            index &= 0x3FFF;
+
+            if (index < 0x2000)
+            {
+                this.patternTables[index >> 12].Write(index, value);
+            }
+            else if (index < 0x3F00)
+            {
+                index = 0x2000 | (index & 0x0FFF);
+                this.nametables[(index >> 10) & 0x03].Write(index, value);
+            }
+            else
+            {
+                index = GetPaletteAddress(index);
+                var palette = this.palettes[index & 0x1F];
+                palette.Data[index - palette.Range.Min] = value;
+            }
+        }
+
+        public override ushort ReadShort(int index) => (ushort)(this.ReadByte(index + 1) << 8 | this.ReadByte(index));
     }
 }

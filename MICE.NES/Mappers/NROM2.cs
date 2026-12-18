@@ -12,6 +12,8 @@ namespace MICE.Nintendo.Mappers
     public class NROM2 : BaseMapper
     {
         private byte[] memory = new byte[0x10000];
+        private byte[] characterBank;
+        private bool isCharacterRAM;
         public Memory<byte> AllMemory { get; }
 
         private readonly MemoryHandle memoryHandle;
@@ -50,6 +52,15 @@ namespace MICE.Nintendo.Mappers
 
         private void CopyCartridgeToLocal()
         {
+            // Carts without CHR-ROM have 8KB of CHR-RAM instead.
+            if (this.cartridge.CharacterRomBanks.Count == 0)
+            {
+                this.cartridge.CharacterRomBanks.Add(new byte[0x2000]);
+                this.isCharacterRAM = true;
+            }
+
+            this.characterBank = this.cartridge.CharacterRomBanks[0];
+
             if (this.cartridge.SRAM != null)
             {
                 this.cartridge.SRAM.CopyTo(this.SRAM);
@@ -69,10 +80,7 @@ namespace MICE.Nintendo.Mappers
         /// </summary>
         /// <param name="index">The index to read from.</param>
         /// <returns>The data that was read.</returns>
-        public override ushort ReadShort(int index)
-        {
-            throw new NotImplementedException();
-        }
+        public override ushort ReadShort(int index) => (ushort)(this.ReadByte(index + 1) << 8 | this.ReadByte(index));
 
         /// <summary>
         /// Reads a byte from a Cartridge's addressable memory space.
@@ -85,63 +93,56 @@ namespace MICE.Nintendo.Mappers
         {
             if (index < 0x2000)
             {
-                return this.cartridge.CharacterRomBanks[0][index];
+                return this.characterBank[index];
             }
 
-            return this.AllMemory.Span[index];
-
-            return index switch
+            if (index < 0x3000)
             {
-                var _ when MemoryRanges.ProgramROMFirstBank.TryGetOffset(index, out int offset) => this.AllMemory.Span[index],
-                var _ when MemoryRanges.ProgramROMLastBank.TryGetOffset(index, out int offset) => this.AllMemory.Span[index],
-                var _ when MemoryRanges.CharacterROM1.TryGetOffset(index, out int offset) => this.cartridge.CharacterRomBanks[0][index],
-                var _ when MemoryRanges.Nametable0.TryGetOffset(index, out int offset) => this.AllMemory.Span[index],
-                var _ when MemoryRanges.Nametable1.TryGetOffset(index, out int offset) => this.AllMemory.Span[index],
-                var _ when MemoryRanges.Nametable2.TryGetOffset(index, out int offset) => this.AllMemory.Span[index],
-                var _ when MemoryRanges.Nametable3.TryGetOffset(index, out int offset) => this.AllMemory.Span[index],
-                var _ when MemoryRanges.CharacterROM0.TryGetOffset(index, out int offset) => this.cartridge.CharacterRomBanks[0][index],
-                var _ when MemoryRanges.SRAM.TryGetOffset(index, out int offset) => this.SRAM.Span[offset],
-                _ => throw new NotImplementedException(),
-            };
-            return this.AllMemory.Span[index];
+                return this.memory[this.GetNametableAddress(index)];
+            }
+
+            return this.memory[index];
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public override void Write(int index, byte value)
         {
-            switch (index)
+            if (index < 0x2000)
             {
-                case var _ when MemoryRanges.ProgramROMFirstBank.TryGetOffset(index, out int offset):
-                    this.AllMemory.Span[index] = value;
-                    break;
-                case var _ when MemoryRanges.ProgramROMLastBank.TryGetOffset(index, out int offset):
-                    this.AllMemory.Span[index] = value;
-                    break;
-                case var _ when MemoryRanges.Nametable0.TryGetOffset(index, out int offset):
-                    this.AllMemory.Span[index] = value;
-                    break;
-                case var _ when MemoryRanges.Nametable1.TryGetOffset(index, out int offset):
-                    this.AllMemory.Span[index] = value;
-                    break;
-                case var _ when MemoryRanges.Nametable2.TryGetOffset(index, out int offset):
-                    this.AllMemory.Span[index] = value;
-                    break;
-                case var _ when MemoryRanges.Nametable3.TryGetOffset(index, out int offset):
-                    this.AllMemory.Span[index] = value;
-                    break;
-                case var _ when MemoryRanges.SRAM.TryGetOffset(index, out int offset):
-                    this.SRAM.Span[offset] = value;
-                    break;
-                case var _ when MemoryRanges.CharacterROM0.TryGetOffset(index, out int offset):
-                    this.AllMemory.Span[index] = value;
-                    break;
-                case var _ when MemoryRanges.CharacterROM1.TryGetOffset(index, out int offset):
-                    this.AllMemory.Span[index] = value;
-                    break;
-                default:
-                    throw new NotImplementedException();
+                // Only CHR-RAM is writable; writes to CHR-ROM are ignored.
+                if (this.isCharacterRAM)
+                {
+                    this.characterBank[index] = value;
+                }
             }
-            this.AllMemory.Span[index] = value;
+            else if (index < 0x3000)
+            {
+                this.memory[this.GetNametableAddress(index)] = value;
+            }
+            else if (index < 0x8000)
+            {
+                this.memory[index] = value;
+            }
+
+            // $8000-$FFFF is PRG-ROM, writes are ignored.
+        }
+
+        /// <summary>
+        /// Maps a nametable address ($2000-$2FFF) onto the 2KB of console VRAM (stored at $2000-$27FF here),
+        /// following the cartridge's mirroring mode.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private int GetNametableAddress(int index)
+        {
+            var table = this.cartridge.MirroringMode switch
+            {
+                MirroringMode.Vertical => (index >> 10) & 1,
+                MirroringMode.Horizontal => (index >> 11) & 1,
+                MirroringMode.SingleScreen => 0,
+                _ => (index >> 10) & 3,
+            };
+
+            return 0x2000 + (table * 0x400) + (index & 0x3FF);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

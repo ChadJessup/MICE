@@ -16,6 +16,19 @@ namespace MICE.CPU.MOS6502
         public bool ShouldVerifyResults { get; private set; }
         public bool IsUnofficial { get; private set; }
 
+        /// <summary>
+        /// Gets a value indicating whether this instruction writes to memory (stores and read-modify-write).
+        /// For indexed addressing these always spend the extra cycle; reads only spend it when crossing a page.
+        /// </summary>
+        public bool IsWrite { get; private set; }
+
+        private static readonly string[] WriteInstructions =
+        {
+            "STA", "STX", "STY", "SAX", "SHX", "SHY",
+            "ASL", "LSR", "ROL", "ROR", "INC", "DEC",
+            "SLO", "RLA", "SRE", "RRA", "DCP", "ISC",
+        };
+
         private Action<OpcodeContainer, ushort> instruction;
         public Action<OpcodeContainer, ushort> Instruction
         {
@@ -38,6 +51,7 @@ namespace MICE.CPU.MOS6502
             this.PCDelta = details.PCDelta;
             this.ShouldVerifyResults = details.ShouldVerify;
             this.IsUnofficial = details.Unofficial;
+            this.IsWrite = Array.IndexOf(WriteInstructions, details.Name) >= 0;
 
             this.Instruction = (Action<OpcodeContainer, ushort>)Delegate.CreateDelegate(typeof(Action<OpcodeContainer, ushort>), opcodes, methodInfo, throwOnBindFailure: true);
         }

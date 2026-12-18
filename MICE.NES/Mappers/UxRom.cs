@@ -1,13 +1,10 @@
-﻿using MICE.Common.Misc;
-using MICE.Nintendo.Loaders;
+﻿using MICE.Nintendo.Loaders;
 
 namespace MICE.Nintendo.Mappers
 {
     [Mapper(MemoryMapperIds.UNROM)]
     public class UNROM : NROM
     {
-        private Range BankSelectRange = new Range(0x8000, 0xFFFF);
-
         public UNROM(NESCartridge cartridge, MemoryMapperIds memoryMapperIds)
             : base(cartridge, MemoryMapperIds.UNROM)
         {
@@ -15,9 +12,10 @@ namespace MICE.Nintendo.Mappers
 
         public override void Write(int index, byte value)
         {
-            if (this.BankSelectRange.IsInRange(index))
+            // Any write to $8000-$FFFF selects the 16KB PRG-ROM bank at $8000. $C000 stays fixed to the last bank.
+            if (index >= 0x8000)
             {
-                var newBank = value & 0b00000111;
+                var newBank = (value & 0x0F) % this.cartridge.ProgramROMBanks.Count;
 
                 this.programROMFirstBank = this.cartridge.ProgramROMBanks[newBank];
                 return;

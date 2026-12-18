@@ -16,7 +16,10 @@ namespace MICE.PPU.RicohRP2C02.Handlers
         private readonly IMemoryMap ppuMemoryMap;
         private readonly PaletteHandler paletteHandler;
         private readonly List<Sprite> currentSprites = new List<Sprite>(Constants.MaxSprites);
-        private readonly List<Sprite> currentScanlineSprites = new List<Sprite>(Constants.MaxSprites);
+
+        // Up to 8 sprites per scanline, reused every line instead of allocating new ones.
+        private readonly Sprite[] currentScanlineSprites = new Sprite[Constants.MaxSpritesOnLine];
+        private int currentScanlineSpriteCount;
 
         public SpriteHandler(
             IPPUMemoryMap ppuMemoryMap,
@@ -26,9 +29,14 @@ namespace MICE.PPU.RicohRP2C02.Handlers
             this.registers = registers;
             this.ppuMemoryMap = ppuMemoryMap;
             this.paletteHandler = paletteHandler;
+
+            for (int i = 0; i < this.currentScanlineSprites.Length; i++)
+            {
+                this.currentScanlineSprites[i] = new Sprite();
+            }
         }
 
-        public int CurrentScanlineSpriteCount => this.currentScanlineSprites.Count;
+        public int CurrentScanlineSpriteCount => this.currentScanlineSpriteCount;
 
         public bool IsSmallSprites
         {
@@ -73,13 +81,19 @@ namespace MICE.PPU.RicohRP2C02.Handlers
             set => this.registers.PPUSTATUS.SetBit(6, value);
         }
 
+        /// <summary>
+        /// Finds the sprites to draw on the next scanline. Called at the end of <paramref name="scanline"/>, so a sprite
+        /// whose OAM Y is <paramref name="scanline"/> appears from the following line on, as on the NES.
+        /// </summary>
         public void EvaluateSpritesOnScanline(OAM oam, int scanline, int cycle)
         {
-            this.currentScanlineSprites.Clear();
+            this.currentScanlineSpriteCount = 0;
 
-            var spriteHeight = this.IsSmallSprites ? 8 : 16;
+            var isSmallSprites = this.IsSmallSprites;
+            var isPattern1000 = this.IsSpritePatternTableAddress1000;
+            var spriteHeight = isSmallSprites ? 8 : 16;
 
-            for (byte index = 0; index < Constants.MaxSprites && this.CurrentScanlineSpriteCount <= 8; index++)
+            for (byte index = 0; index < Constants.MaxSprites; index++)
             {
                 var spriteY = oam[index * 4];
                 var spriteRow = scanline - spriteY;
@@ -89,15 +103,17 @@ namespace MICE.PPU.RicohRP2C02.Handlers
                     continue;
                 }
 
-                var newSprite = new Sprite(index, this.IsSmallSprites, this.IsSpritePatternTableAddress1000, oam);
-                newSprite.GatherPattern(spriteRow, this.ppuMemoryMap);
+                // Only 8 sprites fit on a line; a 9th sets the overflow flag.
+                // TODO(port): the hardware's buggy overflow search (diagonal OAM reads) isn't emulated.
+                if (this.currentScanlineSpriteCount == Constants.MaxSpritesOnLine)
+                {
+                    this.WasSpriteOverflow = true;
+                    break;
+                }
 
-                this.currentScanlineSprites.Add(newSprite);
-            }
-
-            if (this.CurrentScanlineSpriteCount >= 9)
-            {
-                this.WasSpriteOverflow = true;
+                var sprite = this.currentScanlineSprites[this.currentScanlineSpriteCount++];
+                sprite.Load(index, isSmallSprites, isPattern1000, oam);
+                sprite.GatherPattern(spriteRow, this.ppuMemoryMap);
             }
         }
 
@@ -158,7 +174,7 @@ namespace MICE.PPU.RicohRP2C02.Handlers
 
         public void ClearSprites()
         {
-            this.currentScanlineSprites.Clear();
+            this.currentScanlineSpriteCount = 0;
             this.currentSprites.Clear();
         }
 

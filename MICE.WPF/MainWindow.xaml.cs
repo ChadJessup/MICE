@@ -1,6 +1,9 @@
 ﻿using MICE.WPF.ViewModels;
 using Microsoft.Win32;
+using System;
+using System.Diagnostics;
 using System.IO;
+using System.Windows.Threading;
 using System.Windows;
 using System.Windows.Input;
 
@@ -16,6 +19,50 @@ namespace MICE.WPF
             this.InitializeComponent();
 
             this.DataContext = new MainWindowViewModel(this.viewport.NESVM);
+
+            // Controller 1 comes from the keyboard. Mapped keys are handled here so they don't move focus or open menus.
+            this.PreviewKeyDown += (sender, e) => e.Handled = this.viewport.NESVM.SetKey(e.Key, isPressed: true);
+            this.PreviewKeyUp += (sender, e) => e.Handled = this.viewport.NESVM.SetKey(e.Key, isPressed: false);
+
+            // Stop the emulation thread before the window goes away.
+            this.Closing += (sender, e) =>
+            {
+                this.titleTimer.Stop();
+                this.viewport.NESVM.PowerOff();
+            };
+
+            // Show the cartridge and the emulated frame rate in the title, once a second.
+            this.titleTimer.Interval = TimeSpan.FromSeconds(1);
+            this.titleTimer.Tick += (sender, e) => this.UpdateTitle();
+            this.titleTimer.Start();
+
+            // A ROM path on the command line is loaded straight away.
+            this.Loaded += (sender, e) =>
+            {
+                var args = Environment.GetCommandLineArgs();
+                if (args.Length > 1 && File.Exists(args[1]))
+                {
+                    this.viewport.NESVM.LoadCartridge(args[1]);
+                }
+            };
+        }
+
+        private readonly DispatcherTimer titleTimer = new DispatcherTimer();
+        private readonly Stopwatch titleClock = Stopwatch.StartNew();
+        private long lastTitleFrame;
+
+        private void UpdateTitle()
+        {
+            var nesVM = this.viewport.NESVM;
+            var frame = nesVM.NES.CurrentFrame;
+            var fps = (frame - this.lastTitleFrame) / this.titleClock.Elapsed.TotalSeconds;
+
+            this.lastTitleFrame = frame;
+            this.titleClock.Restart();
+
+            this.Title = nesVM.IsPoweredOn
+                ? $"MICE - {nesVM.CartridgeName} - {fps:F1} fps"
+                : "MICE";
         }
 
         private void ExitCommandExecuted(object sender, ExecutedRoutedEventArgs e) => Application.Current.Shutdown();

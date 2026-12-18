@@ -107,26 +107,53 @@ namespace MICE.Nintendo
 
             this.cycleCompleteAction = this.DoPerCPUCycle;
 
-            this.CPU.PowerOn(this.cycleCompleteAction);
+            // Each CPU cycle is 3 PPU dots. The CPU's memory access lands after the 2nd dot, and the NMI line is
+            // sampled at the end of the cycle, so register reads and NMI timing line up with the hardware.
+            this.CPU.PowerOn(this.StartCPUCycle, this.EndCPUCycle);
             this.PPU.PowerOn(this.cycleCompleteAction);
+
+            // CPU/PPU alignment at power-on.
+            this.PPU.Step();
 
             this.IsPaused = false;
         }
 
+        private void StartCPUCycle()
+        {
+            this.PPU.Step();
+            this.PPU.Step();
+        }
+
+        private void EndCPUCycle()
+        {
+            this.PPU.Step();
+            this.HandleInterrupts();
+        }
+
         private void DoPerCPUCycle()
         {
-            this.StepPPU();
-
-            if (!this.isInDMA)
-            {
-                this.HandleInterrupts();
-            }
+            this.StartCPUCycle();
+            this.EndCPUCycle();
         }
+
+        private bool previousNMILine;
+        private bool isNMIPending;
 
         private void HandleInterrupts()
         {
+            // The CPU's NMI input is edge triggered: a rising edge of the PPU's NMI line, sampled at the end of
+            // each cycle, latches an NMI that stays pending until the CPU takes it (even if the line drops again).
+            var nmiLine = this.PPU.ShouldNMInterrupt;
+            if (nmiLine && !this.previousNMILine)
+            {
+                this.isNMIPending = true;
+            }
+
+            this.previousNMILine = nmiLine;
+
+            // The NMI is taken at the end of an instruction if it was pending before the instruction's last cycle.
             this.CPU.PreviousRunIrq = this.CPU.CurrentRunIrq;
-            this.CPU.CurrentRunIrq = this.PPU.ShouldNMInterrupt;
+            this.CPU.CurrentRunIrq = this.isNMIPending;
         }
 
         private void StepPPU()
@@ -187,7 +214,7 @@ namespace MICE.Nintendo
 
             if (this.CPU.HandleIfIRQ())
             {
-                this.PPU.ShouldNMInterrupt = false;
+                this.isNMIPending = false;
             }
 
             if (this.PPU.FrameNumber > this.CurrentFrame)
@@ -233,14 +260,16 @@ namespace MICE.Nintendo
 
             CPU.CycleFinished();
 
+            var oamAddress = this.PPU.Registers.OAMADDR.ReadInternal();
+
             for (int i = 0; i < 256; i++)
             {
                 // Read cycle
                 var readByte = CPU.ReadByteAt((ushort)(readAddress + i));
 
-                // Write cycle...
+                // Write cycle... OAMADDR wraps around within the 256 bytes of OAM.
                 CPU.CycleFinished();
-                this.PPU.PrimaryOAM.Data[this.PPU.Registers.OAMADDR + i] = readByte;
+                this.PPU.WriteOAM((byte)(oamAddress + i), readByte);
             }
 
             //this.CPUMemoryMap.BulkTransfer(readAddress, this.PPU.PrimaryOAM.Data, this.PPU.Registers.OAMADDR, 256);
@@ -250,7 +279,10 @@ namespace MICE.Nintendo
             //    CPU.CycleFinished();
             //}
 
-            Log.Verbose(" - [Sprite DMA Start - Cycle: {startCycle}] - [Sprite DMA End - Cycle: {currentCycle}]", lastCycle, this.CPU.CurrentCycle + 1);
+            if (NES.IsDebug)
+            {
+                Log.Verbose(" - [Sprite DMA Start - Cycle: {startCycle}] - [Sprite DMA End - Cycle: {currentCycle}]", lastCycle, this.CPU.CurrentCycle + 1);
+            }
             this.isInDMA = false;
         }
 

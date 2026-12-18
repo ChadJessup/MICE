@@ -81,38 +81,44 @@ namespace MICE.CPU.MOS6502
             return nextShort;
         }
 
+        /// <summary>
+        /// Indexed addressing: writes and read-modify-writes always spend a cycle fixing up the high byte of the address,
+        /// reads only spend it when the index crosses a page.
+        /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static ushort GetAbsoluteX(MOS6502 CPU)
+        private static ushort Index(MOS6502 CPU, ushort baseAddress, byte index, bool isWrite)
         {
-            intermediateAddress = CPU.ReadNextShort();
-            var nextShort = (ushort)(intermediateAddress + CPU.Registers.X);
+            var finalAddress = (ushort)(baseAddress + index);
 
-            CPU.IncrementPC(2);
+            if (isWrite || (finalAddress & 0xFF00) != (baseAddress & 0xFF00))
+            {
+                // The extra cycle is a real (dummy) read from the address before the high byte is fixed,
+                // which matters when it hits a register with read side effects like $2002 or $2007.
+                CPU.ReadByteAt((ushort)((baseAddress & 0xFF00) | (finalAddress & 0x00FF)));
+            }
 
-            return nextShort;
+            return finalAddress;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static ushort GetAbsoluteXWrite(MOS6502 CPU)
+        public static ushort GetAbsoluteX(MOS6502 CPU, bool isWrite = false)
         {
             intermediateAddress = CPU.ReadNextShort();
-            var nextShort = (ushort)(intermediateAddress + CPU.Registers.X);
-
             CPU.IncrementPC(2);
-            CPU.CycleFinished();
 
-            return nextShort;
+            return Index(CPU, intermediateAddress, CPU.Registers.X.ReadInternal(), isWrite);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static ushort GetAbsoluteY(MOS6502 CPU)
+        public static ushort GetAbsoluteXWrite(MOS6502 CPU) => GetAbsoluteX(CPU, isWrite: true);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static ushort GetAbsoluteY(MOS6502 CPU, bool isWrite = false)
         {
             intermediateAddress = CPU.ReadNextShort();
-            var nextShort = (ushort)(intermediateAddress + CPU.Registers.Y);
-
             CPU.IncrementPC(2);
 
-            return nextShort;
+            return Index(CPU, intermediateAddress, CPU.Registers.Y.ReadInternal(), isWrite);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -120,6 +126,9 @@ namespace MICE.CPU.MOS6502
         {
             var incompleteXAddress = CPU.ReadNextByte();
             CPU.IncrementPC();
+
+            // Dummy read of the zero page address while X is added.
+            CPU.CycleFinished();
 
             var intermediateAddress = (byte)(incompleteXAddress + CPU.Registers.X);
 
@@ -129,7 +138,7 @@ namespace MICE.CPU.MOS6502
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static ushort GetIndirectY(MOS6502 CPU)
+        public static ushort GetIndirectY(MOS6502 CPU, bool isWrite = false)
         {
             intermediateAddress = CPU.ReadNextByte();
             CPU.IncrementPC();
@@ -138,30 +147,11 @@ namespace MICE.CPU.MOS6502
                 ? (ushort)(CPU.ReadByteAt(0xFF) | CPU.ReadByteAt(0x00) << 8)
                 : CPU.ReadShortAt((ushort)intermediateAddress);
 
-            var finalAddress = (ushort)(baseAddress + CPU.Registers.Y);
-
-            if (AddressingMode.NotSamePage(baseAddress, CPU.Registers.Y))
-            {
-                CPU.CycleFinished();
-            }
-
-            return finalAddress;
+            return Index(CPU, baseAddress, CPU.Registers.Y.ReadInternal(), isWrite);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static ushort GetIndirectYWrite(MOS6502 CPU)
-        {
-            intermediateAddress = CPU.ReadNextByte();
-            CPU.IncrementPC();
-
-            var baseAddress = intermediateAddress == 0xFF
-                ? (ushort)(CPU.ReadByteAt(0xFF) | CPU.ReadByteAt(0x00) << 8)
-                : CPU.ReadShortAt((ushort)intermediateAddress);
-
-            CPU.CycleFinished();
-
-            return (ushort)(baseAddress + CPU.Registers.Y);
-        }
+        public static ushort GetIndirectYWrite(MOS6502 CPU) => GetIndirectY(CPU, isWrite: true);
 
         private static ushort GetRelative(MOS6502 CPU) => 0x0000;
 
@@ -189,13 +179,13 @@ namespace MICE.CPU.MOS6502
                     address = AddressingMode.GetAbsolute(CPU);
                     break;
                 case AddressingModes.AbsoluteX:
-                    address = AddressingMode.GetAbsoluteX(CPU);
+                    address = AddressingMode.GetAbsoluteX(CPU, container.IsWrite);
                     break;
                 case AddressingModes.AbsoluteXWrite:
                     address = AddressingMode.GetAbsoluteXWrite(CPU);
                     break;
                 case AddressingModes.AbsoluteY:
-                    address = AddressingMode.GetAbsoluteY(CPU);
+                    address = AddressingMode.GetAbsoluteY(CPU, container.IsWrite);
                     break;
                 case AddressingModes.Indirect:
                     address = AddressingMode.GetIndirect(CPU);
@@ -204,7 +194,7 @@ namespace MICE.CPU.MOS6502
                     address = AddressingMode.GetIndirectX(CPU);
                     break;
                 case AddressingModes.IndirectY:
-                    address = AddressingMode.GetIndirectY(CPU);
+                    address = AddressingMode.GetIndirectY(CPU, container.IsWrite);
                     break;
                 case AddressingModes.IndirectYWrite:
                     address = AddressingMode.GetIndirectYWrite(CPU);
@@ -273,7 +263,7 @@ namespace MICE.CPU.MOS6502
             }
         }
 
-        public static bool NotSamePage(ushort a1, byte a2) => !AddressingMode.WasSamePage(a1, (sbyte)a2);
+        public static bool NotSamePage(ushort a1, byte a2) => ((a1 + a2) & 0xFF00) != (a1 & 0xFF00);
         public static bool WasSamePage(ushort a1, ushort a2) => AddressingMode.WasSamePage(a1, (byte)a2);
         public static bool WasSamePage(ushort a1, byte a2) => AddressingMode.WasSamePage(a1, (sbyte)a2);
         public static bool WasSamePage(ushort a1, sbyte a2) => ((a1 + a2) & 0xFF00) == (a1 & 0xFF00);

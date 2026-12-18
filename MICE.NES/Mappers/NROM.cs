@@ -15,49 +15,43 @@ namespace MICE.Nintendo.Mappers
         protected Nametable nametable2800;
         protected Nametable nametable2C00;
 
-        protected Memory<byte> programROMFirstBank;
-        protected Memory<byte> programROMLastBank;
+        protected byte[] programROMFirstBank;
+        protected byte[] programROMLastBank;
 
-        protected Memory<byte> SRAM;
+        protected byte[] SRAM;
 
-        protected Memory<byte> CharacterROM0Bank;
-        protected Memory<byte> CharacterROM1Bank;
+        /// <summary>
+        /// The 8KB of CHR memory currently mapped at PPU $0000-$1FFF.
+        /// </summary>
+        protected byte[] characterBank;
+
+        /// <summary>
+        /// Gets a value indicating whether the cart has CHR-RAM (writable) instead of CHR-ROM.
+        /// </summary>
+        protected bool isCharacterRAM;
 
         public NROM(NESCartridge cartridge, MemoryMapperIds id = MemoryMapperIds.NROM)
             : base(id.ToString(), cartridge)
         {
+            // Carts without CHR-ROM have 8KB of CHR-RAM instead.
+            if (!this.cartridge.CharacterRomBanks.Any())
+            {
+                this.cartridge.CharacterRomBanks.Add(new byte[0x2000]);
+                this.isCharacterRAM = true;
+            }
+
+            this.characterBank = this.cartridge.CharacterRomBanks[0];
+
+            // With a single 16KB PRG-ROM bank, $C000-$FFFF mirrors $8000-$BFFF.
+            this.programROMFirstBank = this.cartridge.ProgramROMBanks[0];
+            this.programROMLastBank = this.cartridge.ProgramROMBanks.Last();
+
+            this.SRAM = this.cartridge.SRAM;
         }
 
         public override void AddMemorySegment(IMemorySegment memorySegment)
         {
-            if (!this.cartridge.CharacterRomBanks.Any())
-            {
-                this.cartridge.CharacterRomBanks.Add(new byte[0x2000]);
-            }
-
-            if (memorySegment.Range.IsInRange(MemoryRanges.SRAM))
-            {
-                this.SRAM = this.cartridge.SRAM;
-            }
-            else if (memorySegment.Range.IsInRange(MemoryRanges.ProgramROMFirstBank))
-            {
-                this.programROMFirstBank = this.cartridge.ProgramROMBanks[0];
-            }
-            else if (memorySegment.Range.IsInRange(MemoryRanges.ProgramROMLastBank))
-            {
-                this.programROMLastBank = this.cartridge.ProgramROMBanks.Last();
-            }
-            else if (memorySegment.Range.IsInRange(MemoryRanges.CharacterROM0))
-            {
-                this.CharacterROM0Bank = this.cartridge.CharacterRomBanks[0];
-            }
-            else if (memorySegment.Range.IsInRange(MemoryRanges.CharacterROM1))
-            {
-                this.CharacterROM1Bank = this.cartridge.CharacterRomBanks.Count == 1
-                    ? this.cartridge.CharacterRomBanks[0]
-                    : this.cartridge.CharacterRomBanks[1];
-            }
-
+            // PRG-ROM, SRAM and CHR are set up in the constructor, only the nametables need mapping here.
             if (MemoryRanges.Nametables.IsInRange(memorySegment.Range))
             {
                 this.MapNametable(memorySegment);
@@ -115,6 +109,37 @@ namespace MICE.Nintendo.Mappers
                         break;
                 }
             }
+            else
+            {
+                // Four-screen: every nametable is its own memory.
+                switch (nametable.Range.Min)
+                {
+                    case 0x2000:
+                        this.nametable2000 = nametable;
+                        break;
+                    case 0x2400:
+                        this.nametable2400 = nametable;
+                        break;
+                    case 0x2800:
+                        this.nametable2800 = nametable;
+                        break;
+                    case 0x2C00:
+                        this.nametable2C00 = nametable;
+                        break;
+                }
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private Nametable GetNametable(int index)
+        {
+            switch ((index >> 10) & 0x03)
+            {
+                case 0: return this.nametable2000;
+                case 1: return this.nametable2400;
+                case 2: return this.nametable2800;
+                default: return this.nametable2C00;
+            }
         }
 
         /// <summary>
@@ -124,15 +149,7 @@ namespace MICE.Nintendo.Mappers
         /// <param name="index">The index to read from.</param>
         /// <returns>The data that was read.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public override ushort ReadShort(int index)
-        {
-            return index switch
-            {
-                var _ when MemoryRanges.ProgramROMFirstBank.TryGetOffset(index, out int offset) => (ushort)(this.programROMFirstBank.Span[offset + 1] << 8 | this.programROMFirstBank.Span[offset]),
-                var _ when MemoryRanges.ProgramROMLastBank.TryGetOffset(index, out int offset) => (ushort)(this.programROMLastBank.Span[offset + 1] << 8 | this.programROMLastBank.Span[offset]),
-                _ => throw new NotImplementedException(),
-            };
-        }
+        public override ushort ReadShort(int index) => (ushort)(this.ReadByte(index + 1) << 8 | this.ReadByte(index));
 
         /// <summary>
         /// Reads a byte from a Cartridge's addressable memory space.
@@ -143,56 +160,55 @@ namespace MICE.Nintendo.Mappers
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public override byte ReadByte(int index)
         {
-            return index switch
+            if (index >= 0xC000)
             {
-                var _ when MemoryRanges.ProgramROMFirstBank.TryGetOffset(index, out int offset) => this.programROMFirstBank.Span[offset],
-                var _ when MemoryRanges.ProgramROMLastBank.TryGetOffset(index, out int offset) => this.programROMLastBank.Span[offset],
-                var _ when MemoryRanges.CharacterROM1.TryGetOffset(index, out int offset) => this.CharacterROM1Bank.Span[index],
-                var _ when MemoryRanges.Nametable0.TryGetOffset(index, out int offset) => this.nametable2000.Data[offset],
-                var _ when MemoryRanges.Nametable1.TryGetOffset(index, out int offset) => this.nametable2400.Data[offset],
-                var _ when MemoryRanges.Nametable2.TryGetOffset(index, out int offset) => this.nametable2800.Data[offset],
-                var _ when MemoryRanges.Nametable3.TryGetOffset(index, out int offset) => this.nametable2C00.Data[offset],
-                var _ when MemoryRanges.CharacterROM0.TryGetOffset(index, out int offset) => this.CharacterROM0Bank.Span[offset],
-                var _ when MemoryRanges.SRAM.TryGetOffset(index, out int offset) => this.SRAM.Span[offset],
-                _ => throw new NotImplementedException(),
-            };
+                return this.programROMLastBank[index - 0xC000];
+            }
+
+            if (index >= 0x8000)
+            {
+                return this.programROMFirstBank[index - 0x8000];
+            }
+
+            if (index >= 0x6000)
+            {
+                return this.SRAM[index - 0x6000];
+            }
+
+            if (index < 0x2000)
+            {
+                return this.characterBank[index];
+            }
+
+            if (index < 0x3000)
+            {
+                return this.GetNametable(index).Data[index & 0x03FF];
+            }
+
+            return 0x00;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public override void Write(int index, byte value)
         {
-            switch (index)
+            if (index < 0x2000)
             {
-                case var _ when MemoryRanges.ProgramROMFirstBank.TryGetOffset(index, out int offset):
-                    this.programROMFirstBank.Span[offset] = value;
-                    break;
-                case var _ when MemoryRanges.ProgramROMLastBank.TryGetOffset(index, out int offset):
-                    this.programROMLastBank.Span[offset] = value;
-                    break;
-                case var _ when MemoryRanges.Nametable0.TryGetOffset(index, out int offset):
-                    this.nametable2000.Data[offset] = value;
-                    break;
-                case var _ when MemoryRanges.Nametable1.TryGetOffset(index, out int offset):
-                    this.nametable2400.Data[offset] = value;
-                    break;
-                case var _ when MemoryRanges.Nametable2.TryGetOffset(index, out int offset):
-                    this.nametable2800.Data[offset] = value;
-                    break;
-                case var _ when MemoryRanges.Nametable3.TryGetOffset(index, out int offset):
-                    this.nametable2C00.Data[offset] = value;
-                    break;
-                case var _ when MemoryRanges.SRAM.TryGetOffset(index, out int offset):
-                    this.SRAM.Span[offset] = value;
-                    break;
-                case var _ when MemoryRanges.CharacterROM0.TryGetOffset(index, out int offset):
-                    this.CharacterROM0Bank.Span[offset] = value;
-                    break;
-                case var _ when MemoryRanges.CharacterROM1.TryGetOffset(index, out int offset):
-                    this.CharacterROM1Bank.Span[offset] = value;
-                    break;
-                default:
-                    throw new NotImplementedException();
+                // Only CHR-RAM is writable; writes to CHR-ROM are ignored.
+                if (this.isCharacterRAM)
+                {
+                    this.characterBank[index] = value;
+                }
             }
+            else if (index < 0x3000)
+            {
+                this.GetNametable(index).Data[index & 0x03FF] = value;
+            }
+            else if (index >= 0x6000 && index < 0x8000)
+            {
+                this.SRAM[index - 0x6000] = value;
+            }
+
+            // $8000-$FFFF is PRG-ROM: NROM ignores writes there, mappers that switch banks override this.
         }
 
         public override void CopyBytes(ushort startAddress, Span<byte> destination, int destinationIndex, int length) => throw new NotImplementedException();

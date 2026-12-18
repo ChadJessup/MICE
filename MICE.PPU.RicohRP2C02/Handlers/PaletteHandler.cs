@@ -44,13 +44,10 @@ namespace MICE.PPU.RicohRP2C02.Handlers
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public byte GetBackgroundColor(int paletteId, byte colorIndex)
         {
-            var address = (ushort)(0x3f00 + 4 * paletteId + colorIndex);
-
-            this.memoryMap.ReadBuffer = colorIndex == 0
+            // Rendering reads palette RAM directly: it must not touch the $2007 read buffer.
+            return colorIndex == 0
              ? this.UniversalBackgroundColor
-             : this.GetColorFromAddress(address);
-
-            return this.memoryMap.ReadBuffer;
+             : this.GetColorFromAddress((ushort)(0x3f00 + 4 * paletteId + colorIndex));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -58,56 +55,12 @@ namespace MICE.PPU.RicohRP2C02.Handlers
         {
             sprite.PaletteAddress = (ushort)(0x3f10 + 4 * sprite.PaletteNumber + sprite.ColorIndex);
 
-            this.memoryMap.ReadBuffer = sprite.ColorIndex == 0
+            return sprite.ColorIndex == 0
              ? this.UniversalBackgroundColor
              : this.GetColorFromAddress(sprite.PaletteAddress);
-
-            return this.memoryMap.ReadBuffer;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private byte GetColorFromAddress(ushort address)
-        {
-            Palette currentPalette;
-
-            if (this.backgroundPalette0.IsIndexInRange(address))
-            {
-                currentPalette = this.backgroundPalette0;
-            }
-            else if (this.backgroundPalette1.IsIndexInRange(address))
-            {
-                currentPalette = this.backgroundPalette1;
-            }
-            else if (this.backgroundPalette2.IsIndexInRange(address))
-            {
-                currentPalette = this.backgroundPalette2;
-            }
-            else if (this.backgroundPalette3.IsIndexInRange(address))
-            {
-                currentPalette = this.backgroundPalette3;
-            }
-            else if (this.spritePalette0.IsIndexInRange(address))
-            {
-                currentPalette = this.spritePalette0;
-            }
-            else if (this.spritePalette1.IsIndexInRange(address))
-            {
-                currentPalette = this.spritePalette1;
-            }
-            else if (this.spritePalette2.IsIndexInRange(address))
-            {
-                currentPalette = this.spritePalette2;
-            }
-            else if (this.spritePalette3.IsIndexInRange(address))
-            {
-                currentPalette = this.spritePalette3;
-            }
-            else
-            {
-                throw new InvalidOperationException();
-            }
-
-            return currentPalette.ReadByte(address);
-        }
+        private byte GetColorFromAddress(ushort address) => this.memoryMap.ReadPalette(address);
     }
 }

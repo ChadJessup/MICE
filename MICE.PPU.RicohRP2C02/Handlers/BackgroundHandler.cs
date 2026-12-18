@@ -102,7 +102,9 @@ namespace MICE.PPU.RicohRP2C02.Handlers
         {
             if (x <= 7 && !this.DrawLeft8BackgroundPixels)
             {
-                return 0;
+                // Clipped background pixels are transparent and show the backdrop color.
+                this.CurrentTile.ColorIndex = 0;
+                return this.paletteHandler.UniversalBackgroundColor;
             }
 
             var rawTileData = (uint)(tileData >> 32);
@@ -183,18 +185,24 @@ namespace MICE.PPU.RicohRP2C02.Handlers
         public void StoreTileData()
         {
             uint data = 0;
+            uint attribute = this.currentAttribute.AttributeTableByte;
+            int low = this.lowTileByte;
+            int high = this.highTileByte;
 
             for (int i = 0; i < 8; i++)
             {
-                int p1 = (lowTileByte & 0x80) >> 7;
-                int p2 = (highTileByte & 0x80) >> 6;
+                int p1 = (low & 0x80) >> 7;
+                int p2 = (high & 0x80) >> 6;
 
-                lowTileByte <<= 1;
-                highTileByte <<= 1;
+                low <<= 1;
+                high <<= 1;
                 data <<= 4;
 
-                data |= (uint)(this.currentAttribute.AttributeTableByte | p1 | p2);
+                data |= attribute | (uint)p1 | (uint)p2;
             }
+
+            this.lowTileByte = (byte)low;
+            this.highTileByte = (byte)high;
 
             tileData |= (ulong)(data);
         }

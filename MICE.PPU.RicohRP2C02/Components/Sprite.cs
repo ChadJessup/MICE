@@ -22,6 +22,19 @@ namespace MICE.PPU.RicohRP2C02.Components
         /// <param name="isSpritePattern1000">Offset of the sprite in memory.</param>
         /// <param name="oam">The OAM Memory.</param>
         public Sprite(byte spriteIndex, bool isSmallSprite, bool isSpritePattern1000, OAM oam)
+            => this.Load(spriteIndex, isSmallSprite, isSpritePattern1000, oam);
+
+        /// <summary>
+        /// Initializes an empty Sprite, to be filled in with <see cref="Load"/>.
+        /// </summary>
+        public Sprite()
+        {
+        }
+
+        /// <summary>
+        /// Loads this sprite's details from OAM, so Sprite objects can be reused between scanlines.
+        /// </summary>
+        public void Load(byte spriteIndex, bool isSmallSprite, bool isSpritePattern1000, OAM oam)
         {
             var indexMultiple = spriteIndex * 4;
 
@@ -34,7 +47,10 @@ namespace MICE.PPU.RicohRP2C02.Components
 
             this.SpriteIndex = spriteIndex;
 
-            this.TileAddress = (ushort)((isSpritePattern1000 ? 0x1000 : 0x0000) + this.TileIndex * 16);
+            // 8x16 sprites ignore PPUCTRL's sprite table: bit 0 of the tile index picks the pattern table.
+            this.TileAddress = isSmallSprite
+                ? (ushort)((isSpritePattern1000 ? 0x1000 : 0x0000) + this.TileIndex * 16)
+                : (ushort)(((this.TileIndex & 0x01) * 0x1000) + (this.TileIndex & 0xFE) * 16);
         }
 
         /// <summary>
@@ -47,13 +63,13 @@ namespace MICE.PPU.RicohRP2C02.Components
         /// Gets the index into OAM memory.
         /// Note: This should be static across frames.
         /// </summary>
-        public int TileIndex { get; }
+        public int TileIndex { get; private set; }
 
         /// <summary>
         /// Gets the full address of this Tile in OAM memory.
         /// Note: This should be static across frames.
         /// </summary>
-        public ushort TileAddress { get; }
+        public ushort TileAddress { get; private set; }
 
         /// <summary>
         /// Gets the screen position of this Sprite;
@@ -99,7 +115,7 @@ namespace MICE.PPU.RicohRP2C02.Components
 
         public bool IsSmallSprite { get; private set; }
 
-        public bool IsTransparentPixel => this.ColorIndex % 4 == 0;
+        public bool IsTransparentPixel => (this.ColorIndex & 0x03) == 0;
 
         public bool IsOnScanline(int scanline, int offset) => scanline >= this.Position.Y && scanline < this.Position.Y + offset;
 
@@ -111,11 +127,16 @@ namespace MICE.PPU.RicohRP2C02.Components
         public void GatherPattern(int spriteRow, IMemoryMap memoryMap)
         {
             spriteRow = this.IsFlippedVertically
-                ? 7 - spriteRow
+                ? this.Height - 1 - spriteRow
                 : spriteRow;
 
-            this.lowBits = memoryMap.ReadByte(this.TileAddress + spriteRow);
-            this.highBits = memoryMap.ReadByte(this.TileAddress + spriteRow + 8);
+            // For 8x16 sprites the bottom half is the next tile (16 bytes on).
+            var rowAddress = spriteRow < 8
+                ? this.TileAddress + spriteRow
+                : this.TileAddress + 16 + (spriteRow - 8);
+
+            this.lowBits = memoryMap.ReadByte(rowAddress);
+            this.highBits = memoryMap.ReadByte(rowAddress + 8);
         }
 
         /// <summary>
@@ -124,7 +145,7 @@ namespace MICE.PPU.RicohRP2C02.Components
         /// </summary>
         /// <param name="x">The Screen-based X coordinate.</param>
         /// <returns>True if visible for a particular Screen based X coordinate.</returns>
-        public bool IsVisible(int x) => !(x - this.Position.X >= 8 || x < this.Position.X);
+        public bool IsVisible(int x) => (uint)(x - this.spriteX) < 8;
 
         /// <summary>
         /// Gets the pixel details for a particular X,Y coordinate on the screen.
@@ -135,7 +156,7 @@ namespace MICE.PPU.RicohRP2C02.Components
         /// <returns>The pixel details that contain the final palette details that need to be muxed to the screen.</returns>
         public void SetFinalPixel(IMemoryMap ppuMemoryMap, int x, int y)
         {
-            int offsetX = x - this.Position.X;
+            int offsetX = x - this.spriteX;
             int screenX = this.IsFlippedHorizontally ? 7 - offsetX : offsetX;
 
             this.ColorIndex = this.GetColorIndex(screenX);

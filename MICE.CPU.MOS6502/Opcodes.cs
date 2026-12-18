@@ -21,27 +21,20 @@ namespace MICE.CPU.MOS6502
             {
                 foreach (var attrib in methodInfo.GetCustomAttributes<MOS6502OpcodeAttribute>())
                 {
-                    this.OpCodeMap.Add(attrib.Code, new OpcodeContainer(attrib, this, methodInfo));
+                    var container = new OpcodeContainer(attrib, this, methodInfo);
+                    this.OpCodeMap.Add(attrib.Code, container);
+                    this.opcodeTable[attrib.Code] = container;
                 }
             }
         }
 
         public Dictionary<int, OpcodeContainer> OpCodeMap = new Dictionary<int, OpcodeContainer>();
 
+        // Same contents as OpCodeMap, indexed directly by opcode for the fetch hot path.
+        private readonly OpcodeContainer[] opcodeTable = new OpcodeContainer[256];
+
         public OpcodeContainer this[int code]
-        {
-            get
-            {
-                try
-                {
-                    return this.OpCodeMap[code];
-                }
-                catch
-                {
-                    throw new InvalidOperationException($"Opcode requested that isn't implemented: 0x{code:X}");
-                }
-            }
-        }
+            => this.opcodeTable[code & 0xFF] ?? throw new InvalidOperationException($"Opcode requested that isn't implemented: 0x{code:X}");
 
         // Most of the following is from: http://www.6502.org/tutorials/6502opcodes.html
         // Also: http://www.obelisk.me.uk/6502/reference.html
@@ -142,10 +135,6 @@ namespace MICE.CPU.MOS6502
                 case AddressingModes.Accumulator:
                     this.WriteByteToRegister(CPU.Registers.A, this.ROR(CPU.Registers.A, consumeCycle: false), S: false, Z: false);
                     break;
-                case AddressingModes.AbsoluteX:
-                    CPU.WriteByteAt(address, this.ROR(CPU.ReadByteAt(address)));
-                    CPU.CycleFinished();
-                    break;
                 default:
                     CPU.WriteByteAt(address, this.ROR(CPU.ReadByteAt(address)));
                     break;
@@ -208,8 +197,9 @@ namespace MICE.CPU.MOS6502
         {
             var value = CPU.ReadByteAt(address);
 
-            CPU.WriteByteAt(address, ++value);
+            // Dummy write cycle while the value is incremented.
             CPU.CycleFinished();
+            CPU.WriteByteAt(address, ++value);
 
             this.HandleNegative(value);
             this.HandleZero(value);
@@ -365,6 +355,9 @@ namespace MICE.CPU.MOS6502
         [MOS6502Opcode(0x28, "PLP", AddressingModes.Implied, timing: 4, length: 1)]
         public void PLP(OpcodeContainer container, ushort address)
         {
+            // Dummy read while the stack pointer is incremented.
+            CPU.CycleFinished();
+
             this.WriteByteToRegister(CPU.Registers.P, CPU.StackPopByte(), S: false, Z: false);
             CPU.WillBreak = false;
             CPU.Reserved = true;
@@ -383,13 +376,7 @@ namespace MICE.CPU.MOS6502
         [MOS6502Opcode(0x91, "STA", AddressingModes.IndirectYWrite, timing: 6, length: 2)]
         public void STA(OpcodeContainer container, ushort address)
         {
-            // There is a dummy cycle consumed depending on whether we're in a Read/Write situation
-            // for certain addressing modes.
-            if (container.AddressingMode == AddressingModes.AbsoluteY)
-            {
-                CPU.CycleFinished();
-            }
-
+            // The extra cycle for indexed writes is spent by the addressing mode.
             CPU.WriteByteAt(address, CPU.Registers.A);
         }
 
@@ -416,11 +403,8 @@ namespace MICE.CPU.MOS6502
         [MOS6502Opcode(0x00, "BRK", AddressingModes.Implied, timing: 7, length: 1, verify: false)]
         public void BRK(OpcodeContainer container, ushort address)
         {
-            CPU.WillBreak = true;
-            CPU.Reserved = true;
-
-            CPU.HandleInterruptRequest(InterruptType.IRQ, (ushort)(CPU.Registers.PC + 1));
-            CPU.AreInterruptsDisabled = true;
+            // BRK skips a padding byte. The B flag only exists in the copy of P pushed to the stack.
+            CPU.HandleInterruptRequest(InterruptType.BRK, (ushort)(CPU.Registers.PC + 1), isBreak: true);
         }
 
         [MOS6502Opcode(0x04, "NOP", AddressingModes.ZeroPage, timing: 3, length: 2, unofficial: true)]
@@ -451,7 +435,14 @@ namespace MICE.CPU.MOS6502
         [MOS6502Opcode(0xC2, "NOP", AddressingModes.Immediate, timing: 2, length: 2, unofficial: true)]
         [MOS6502Opcode(0xE2, "NOP", AddressingModes.Immediate, timing: 2, length: 2, unofficial: true)]
         [MOS6502Opcode(0x89, "NOP", AddressingModes.Immediate, timing: 2, length: 2, unofficial: true)]
-        public void NOP(OpcodeContainer container, ushort address) {}
+        public void NOP(OpcodeContainer container, ushort address)
+        {
+            // The unofficial NOPs with an operand still read it, which takes a cycle.
+            if (container.AddressingMode != AddressingModes.Implied)
+            {
+                CPU.ReadByteAt(address);
+            }
+        }
 
         [MOS6502Opcode(0x6C, "JMP", AddressingModes.Indirect, timing: 5, length: 3, verify: false)]
         [MOS6502Opcode(0x4C, "JMP", AddressingModes.Absolute, timing: 3, length: 3, verify: false)]
@@ -486,6 +477,9 @@ namespace MICE.CPU.MOS6502
         public void RTI(OpcodeContainer container, ushort address)
         {
             this.WriteByteToRegister(CPU.Registers.P, CPU.StackPopByte(), S: false, Z: false);
+            CPU.WillBreak = false;
+            CPU.Reserved = true;
+
             CPU.SetPCTo(CPU.StackPopShort());
         }
 
@@ -755,6 +749,9 @@ namespace MICE.CPU.MOS6502
 
             value++;
             this.ADD(container, (byte)(value ^ 0xFF));
+
+            // Dummy write cycle of the read-modify-write.
+            CPU.CycleFinished();
             CPU.WriteByteAt(address, value);
         }
 
@@ -776,6 +773,9 @@ namespace MICE.CPU.MOS6502
             this.HandleZero(shifted);
 
             this.WriteByteToRegister(CPU.Registers.A, (byte)(CPU.Registers.A | shifted), S: true, Z: true);
+
+            // Dummy write cycle of the read-modify-write.
+            CPU.CycleFinished();
             CPU.WriteByteAt(address, (byte)shifted);
         }
 
@@ -799,6 +799,8 @@ namespace MICE.CPU.MOS6502
 
             this.WriteByteToRegister(CPU.Registers.A, (byte)(CPU.Registers.A & shifted), S: true, Z: true);
 
+            // Dummy write cycle of the read-modify-write.
+            CPU.CycleFinished();
             CPU.WriteByteAt(address, shifted);
         }
 
@@ -820,6 +822,9 @@ namespace MICE.CPU.MOS6502
             this.HandleZero(shifted);
 
             this.WriteByteToRegister(CPU.Registers.A, (byte)(CPU.Registers.A ^ shifted), S: true, Z: true);
+
+            // Dummy write cycle of the read-modify-write.
+            CPU.CycleFinished();
             CPU.WriteByteAt(address, shifted);
         }
 
@@ -862,6 +867,9 @@ namespace MICE.CPU.MOS6502
 
             value--;
             this.CompareValues(CPU.Registers.A, value, S: true, Z: true, C: true);
+
+            // Dummy write cycle of the read-modify-write.
+            CPU.CycleFinished();
             CPU.WriteByteAt(address, value);
         }
 

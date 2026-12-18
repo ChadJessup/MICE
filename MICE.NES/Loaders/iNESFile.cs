@@ -20,11 +20,12 @@ namespace MICE.Nintendo.Loaders
 
             public const uint FileSignature = 0x1A53454E;
 
-            public const int SizeOfSRAM = 0x7FFF - 0x6000;
-            public const int LocationOfSRAM = 0x6000;
+            // SRAM is mapped at $6000-$7FFF (8KB).
+            public const int SizeOfSRAM = 0x2000;
 
-            public const int SizeOfTrainer = 0x71ff - 0x7000;
-            public const int LocationOfTrainer = 0x7000;
+            // A trainer is 512 bytes, stored in the file right after the header, and is mapped at $7000-$71FF.
+            public const int SizeOfTrainer = 0x200;
+            public const int TrainerOffsetInSRAM = 0x7000 - 0x6000;
         }
 
         public int INESFileVersion { get; private set; } = 1;
@@ -95,6 +96,16 @@ namespace MICE.Nintendo.Loaders
             this.RomControlByte1 = this.Header.Get(6);
             this.RomControlByte2 = this.Header.Get(7);
 
+            // Old ROM tools wrote text like "DiskDude!" into bytes 7-15 of the header. If bytes 12-15 aren't zero,
+            // byte 7 can't be trusted, so ignore it (otherwise Mega Man's "D" turns mapper 2 into mapper 66).
+            var isArchaicHeader = (this.RomControlByte2 & 0x0C) != 0x08
+                && (this.Header.Get(12) | this.Header.Get(13) | this.Header.Get(14) | this.Header.Get(15)) != 0;
+
+            if (isArchaicHeader)
+            {
+                this.RomControlByte2 = 0;
+            }
+
             this.MapperTypeLowerBits = (byte)(this.RomControlByte1 & 0xff0);
             this.MapperTypeUpperBits = (byte)(this.RomControlByte2 & 0xff0);
 
@@ -115,19 +126,13 @@ namespace MICE.Nintendo.Loaders
                 this.Reserved[i] = this.Header.Get(9 + i);
             }
 
+            // TODO(port): battery-backed SRAM (HasBatteryBackedRAM) should be loaded from and saved to a .sav file; it starts empty for now.
+            this.SRAM = new byte[Constants.SizeOfSRAM];
+
             if (this.HasTrainer)
             {
-                this.Trainer = new ArraySegment<byte>(bytes, Constants.LocationOfTrainer, Constants.SizeOfTrainer).ToArray();
-            }
-
-            if (this.HasBatteryBackedRAM)
-            {
-                // TODO: We'll want to load in a file here at a later time
-                this.SRAM = new ArraySegment<byte>(bytes, Constants.LocationOfSRAM, Constants.SizeOfSRAM).ToArray();
-            }
-            else
-            {
-                this.SRAM = new byte[Constants.SizeOfSRAM];
+                this.Trainer = new ArraySegment<byte>(bytes, Constants.SizeOfHeader, Constants.SizeOfTrainer).ToArray();
+                this.Trainer.CopyTo(this.SRAM, Constants.TrainerOffsetInSRAM);
             }
 
             int romBankOffset = this.HasTrainer

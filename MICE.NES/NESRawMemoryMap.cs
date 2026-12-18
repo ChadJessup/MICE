@@ -1,5 +1,6 @@
 ﻿using MICE.Common.Interfaces;
 using MICE.Components.CPU;
+using MICE.Components.Memory;
 using MICE.Nintendo.Handlers;
 using MICE.Nintendo.Interfaces;
 using MICE.PPU.RicohRP2C02;
@@ -71,9 +72,6 @@ namespace MICE.Nintendo
             public const ushort ChannelStatus = 0x4015;
         }
 
-        private Dictionary<int, Register8Bit> ppuRegisterLookup;
-        private Dictionary<int, Register8Bit> apuRegisterLookup;
-
         private byte[] memory = new byte[0x0800];
         public byte[] Data => this.memory;
         public Memory<byte> Memory => this.memory;
@@ -90,81 +88,59 @@ namespace MICE.Nintendo
             this.ppuRegisters = ppuRegisters;
             this.inputHandler = inputHandler;
 
-            this.ppuRegisterLookup = new Dictionary<int, Register8Bit>()
-            {
-                { PPURegisterAddresses.PPUCTRL, ppuRegisters.PPUCTRL },
-                { PPURegisterAddresses.PPUMASK, ppuRegisters.PPUMASK },
-                { PPURegisterAddresses.PPUSTATUS, ppuRegisters.PPUSTATUS },
-                { PPURegisterAddresses.OAMADDR, ppuRegisters.OAMADDR },
-                { PPURegisterAddresses.OAMDATA, ppuRegisters.OAMDATA },
-                { PPURegisterAddresses.PPUADDR, ppuRegisters.PPUADDR },
-                { PPURegisterAddresses.PPUDATA, ppuRegisters.PPUDATA},
-                { PPURegisterAddresses.OAMDMA, ppuRegisters.OAMDMA }
-            };
-
-            this.apuRegisterLookup = new Dictionary<int, Register8Bit>()
-            {
-                { APURegisterAddresses.Pulse1TimerLow, null },
-                { APURegisterAddresses.Pulse1TimerHigh, null },
-                { APURegisterAddresses.Pulse2TimerLow, null },
-                { APURegisterAddresses.Pulse2TimerHigh, null },
-                { APURegisterAddresses.DirectLoad, null },
-                { APURegisterAddresses.ChannelStatus, null},
-                { APURegisterAddresses.TriangleTimerLow, null},
-                { APURegisterAddresses.TriangleTimerHigh, null},
-            };
-
             this.inputHandler.ControllerChanged += this.OnControllerChanged;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public byte ReadByte(int index)
         {
-            if (this.ppuRegisterLookup.ContainsKey(index))
-            {
-                return this.ppuRegisterLookup[index].Read();
-            }
-            else if (PPURegisterAddresses.MirroredRegisters.IsInRange(index))
-            {
-                var newIndex = (index - PPURegisterAddresses.MirroredRegisters.Min) + 0x2000;
-
-                return this.ReadByte(newIndex);
-            }
-
+            // Internal RAM, mirrored every 2KB up to $1FFF.
             if (index < 0x2000)
             {
-                return this.Memory.Span[index & 0x07FF];
+                return this.memory[index & 0x07FF];
             }
-            else if (index < 0x4000)
-            {
 
-            }
-            else if (index == 0x4016)
-            {
-                return this.Controller1?.ReadByte(index) ?? 0x40;
-            }
-            else if (index == 0x4017)
-            {
-                return this.Controller2?.ReadByte(index) ?? 0x40;
-            }
-            else if (index < 0xFFFF)
+            // Cartridge space ($6000-$FFFF): the most common read after RAM.
+            if (index >= 0x6000)
             {
                 return this.mapper.ReadByte(index);
             }
 
-            switch (index)
+            // PPU registers, mirrored every 8 bytes up to $3FFF.
+            if (index < 0x4000)
             {
-                case var _ when MemoryRanges.Controller1.IsInRange(index):
-                    return this.Controller1?.ReadByte(index) ?? 0x40;
-                case var _ when MemoryRanges.Controller2.IsInRange(index):
-                    return this.Controller2?.ReadByte(index) ?? 0x40;
-                case APURegisterAddresses.DirectLoad:
-                case APURegisterAddresses.ChannelStatus:
-                    return 0x0;
-                default:
-                    throw new NotImplementedException();
+                return this.ReadPPURegister(index & 0x0007);
             }
 
+            switch (index)
+            {
+                case PPURegisterAddresses.OAMDMA:
+                    return this.ppuRegisters.OAMDMA.Read();
+                case 0x4016:
+                    return this.Controller1?.ReadByte(index) ?? 0x40;
+                case 0x4017:
+                    return this.Controller2?.ReadByte(index) ?? 0x40;
+                default:
+                    // APU and I/O registers ($4000-$401F) aren't emulated yet, and expansion ROM ($4020-$5FFF)
+                    // isn't used by any supported mapper.
+                    return 0x00;
+            }
+        }
+
+        private byte ReadPPURegister(int register)
+        {
+            switch (register)
+            {
+                case 0: return this.ppuRegisters.PPUCTRL.Read();
+                case 1: return this.ppuRegisters.PPUMASK.Read();
+                case 2: return this.ppuRegisters.PPUSTATUS.Read();
+                case 3: return this.ppuRegisters.OAMADDR.Read();
+                case 4: return this.ppuRegisters.OAMDATA.Read();
+                // PPUSCROLL is write-only, so a read returns the PPU's I/O latch, which is what PPUCTRL reads return too.
+                case 5: return this.ppuRegisters.PPUCTRL.Read();
+                case 6: return this.ppuRegisters.PPUADDR.Read();
+                default: return this.ppuRegisters.PPUDATA.Read();
+            }
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -173,51 +149,57 @@ namespace MICE.Nintendo
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void Write(int index, byte value)
         {
-            if (MemoryRanges.RegisterRanges.IsInRange(index))
+            // Internal RAM, mirrored every 2KB up to $1FFF.
+            if (index < 0x2000)
             {
-                this.WriteRegister(index, value);
+                this.memory[index & 0x07FF] = value;
             }
-            else if (index < 0x0800)
-            {
-                this.Memory.Span[index] = value;
-            }
-            else if (index < 0x1FFF)
-            {
-                this.Write(index % 0x07FF, value);
-            }
-            else if (index < 0xFFFF)
+            else if (index >= 0x6000)
             {
                 this.mapper.Write(index, value);
             }
+            else if (index < 0x4000)
+            {
+                this.WritePPURegister(index & 0x0007, value);
+            }
+            else
+            {
+                this.WriteRegister(index, value);
+            }
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void WritePPURegister(int register, byte value)
+        {
+            switch (register)
+            {
+                case 0: this.ppuRegisters.PPUCTRL.Write(value); break;
+                case 1: this.ppuRegisters.PPUMASK.Write(value); break;
+                // PPUSTATUS is read-only: a write only changes the I/O latch, never the status flags.
+                case 2: this.ppuRegisters.PPUSTATUS.AfterWriteAction?.Invoke(null, value); break;
+                case 3: this.ppuRegisters.OAMADDR.Write(value); break;
+                case 4: this.ppuRegisters.OAMDATA.Write(value); break;
+                case 5: this.ppuRegisters.PPUSCROLL.Write(value); break;
+                case 6: this.ppuRegisters.PPUADDR.Write(value); break;
+                default: this.ppuRegisters.PPUDATA.Write(value); break;
+            }
+        }
+
         private void WriteRegister(int index, byte value)
         {
-            if (this.ppuRegisterLookup.TryGetValue(index, out Register8Bit ppuRegister))
-            {
-                ppuRegister.Write(value);
-                return;
-            }
-
             switch (index)
             {
-                case PPURegisterAddresses.PPUSCROLL:
-                    this.ppuRegisters.PPUSCROLL.Write(value);
+                case PPURegisterAddresses.OAMDMA:
+                    this.ppuRegisters.OAMDMA.Write(value);
                     break;
-                case var _ when MemoryRanges.Controller1.IsInRange(index):
+                case 0x4016:
+                    // The strobe line at $4016 goes to both controller ports.
                     this.Controller1?.Write(index, value);
-                    break;
-                case var _ when MemoryRanges.Controller2.IsInRange(index):
                     this.Controller2?.Write(index, value);
                     break;
                 default:
-                    if (MemoryRanges.APURegisterRange.IsInRange(index))
-                    {
-                        return;
-                    }
-
-                    throw new NotImplementedException();
+                    // $4017 writes go to the APU frame counter, not to controller 2.
+                    // APU and I/O registers aren't emulated yet, and no supported mapper uses $4020-$5FFF.
+                    break;
             }
         }
 
@@ -254,7 +236,16 @@ namespace MICE.Nintendo
             }
         }
 
-        public void AttachHandler(IExternalHandler handler) => this.mapper = handler;
+        public void AttachHandler(IExternalHandler handler)
+        {
+            this.mapper = handler;
+
+            // Tell the mapper which CPU ranges it serves, so it can map its SRAM and PRG-ROM banks.
+            // Without this, mappers that set up their banks in AddMemorySegment (NROM, UNROM, CNROM, MMC1) have no PRG-ROM.
+            handler.AddMemorySegment(new External(0x6000, 0x7FFF, "SRAM"));
+            handler.AddMemorySegment(new External(0x8000, 0xBFFF, "PRG-ROM Lower Bank"));
+            handler.AddMemorySegment(new External(0xC000, 0xFFFF, "PRG-ROM Upper Bank"));
+        }
 
         // TODO: How about some base classes Chad?  No need to interface it all to hell.
         public int Count => throw new NotImplementedException();
