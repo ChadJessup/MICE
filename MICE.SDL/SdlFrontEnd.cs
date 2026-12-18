@@ -45,7 +45,7 @@ namespace MICE.SDL
         private bool isRunning = true;
         private bool isPaused;
         private bool isMuted;
-        private bool isIntegerScaling = true;
+        private bool isIntegerScaling;
         private bool isFullscreen;
         private int scale = 3;
         private string romName = string.Empty;

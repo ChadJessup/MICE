@@ -1,4 +1,4 @@
-﻿using MICE.Common.Helpers;
+using MICE.Common.Helpers;
 using MICE.WPF.ViewModels;
 using System;
 using System.ComponentModel;
@@ -37,6 +37,49 @@ namespace MICE.WPF
             this.image.Source = this.bitmap;
 
             this.NESVM.PropertyChanged += this.OnNESPropertyChanged;
+            this.SizeChanged += (sender, e) => this.UpdateScaling();
+        }
+
+        // Moving to a monitor with different scaling changes how many physical pixels the space has.
+        protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+        {
+            base.OnDpiChanged(oldDpi, newDpi);
+            this.UpdateScaling();
+        }
+
+        private bool isIntegerScaling;
+
+        /// <summary>
+        /// Gets or sets whether the picture is only scaled by whole multiples (in physical pixels), leaving a border;
+        /// otherwise it fills the space it gets, keeping its shape.
+        /// </summary>
+        public bool IsIntegerScaling
+        {
+            get => this.isIntegerScaling;
+            set
+            {
+                this.isIntegerScaling = value;
+                this.UpdateScaling();
+            }
+        }
+
+        private void UpdateScaling()
+        {
+            if (!this.isIntegerScaling)
+            {
+                this.image.Width = double.NaN;
+                this.image.Height = double.NaN;
+                return;
+            }
+
+            // Work in physical pixels so the multiple is exact whatever the monitor's scaling (125%, 150%...).
+            var dpi = VisualTreeHelper.GetDpi(this);
+            var widthPixels = this.ActualWidth * dpi.DpiScaleX;
+            var heightPixels = this.ActualHeight * dpi.DpiScaleY;
+            var multiple = Math.Max(1, (int)Math.Min(widthPixels / 256, heightPixels / 240));
+
+            this.image.Width = 256 * multiple / dpi.DpiScaleX;
+            this.image.Height = 240 * multiple / dpi.DpiScaleY;
         }
 
         private void OnNESPropertyChanged(object sender, PropertyChangedEventArgs e)

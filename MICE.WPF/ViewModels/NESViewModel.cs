@@ -1,8 +1,9 @@
-﻿using MICE.Common.Interfaces;
+using MICE.Common.Interfaces;
 using MICE.Components;
 using MICE.CPU.MOS6502;
 using MICE.Nintendo;
 using MICE.Nintendo.Components;
+using MICE.Nintendo.Hosting;
 using MICE.Nintendo.Loaders;
 using MICE.PPU.RicohRP2C02;
 using System;
@@ -21,39 +22,37 @@ namespace MICE.WPF.ViewModels
     {
         private static class Constants
         {
-            // NTSC NES: 1789773 CPU cycles per second / 29780.5 CPU cycles per frame.
-            public const double FramesPerSecond = 60.0988;
+            public const int SampleRate = 48000;
+
+            // About 3 frames of audio queued: enough to ride out hiccups, little enough to keep latency around 50 ms.
+            public const int TargetQueuedBytes = SampleRate / 60 * 3 * sizeof(float);
         }
 
         private CancellationTokenSource? emulationCancellation;
         private Task? emulationTask;
 
+        private readonly NESMachine machine = new NESMachine();
+        private readonly SdlAudioOutput? audio;
+        private readonly float[] samples = new float[8192];
+
         public NESViewModel()
         {
-            // Built the same way as MICE.TestApp, so all the NES components get their dependencies.
-            this.NES = (NES)new SystemBuilder()
-                .WithCPU<Ricoh2A03>()
-                .WithLoader<NESLoader>()
-                .WithMemoryMap<NESRawMemoryMap>()
-                .WithComponent<RicohRP2C02>()
-                .WithNESComponents()
-                .Build<NES>();
-
-            this.Controller1 = new KeyboardController2(new Range(0x4016, 0x4016), "Controller 1");
-            this.NES.InputHandler.SetController1(this.Controller1);
-
-            this.NES.StepCompleted += this.OnStepCompleted;
-            this.NES.FrameFinished += this.OnFrameFinished;
-            this.NES.CartridgeLoaded += this.OnCartridgeLoaded;
+            this.audio = SdlAudioOutput.Open(Constants.SampleRate);
+            this.machine.IsAudioEnabled = this.audio != null;
+            this.machine.AudioSampleRate = Constants.SampleRate;
         }
 
-        public NES NES { get; private set; }
-        public byte[] ScreenData => this.NES.Screen;
+        /// <summary>
+        /// Gets the emulated system (for the memory viewer).
+        /// </summary>
+        public NES NES => this.machine.NES;
+
+        public byte[] ScreenData => this.machine.Screen;
 
         /// <summary>
-        /// Gets the controller in port 1, fed from the keyboard.
+        /// Gets or sets whether the sound is muted.
         /// </summary>
-        public KeyboardController2 Controller1 { get; }
+        public bool IsMuted { get; set; }
 
         private NESInputs inputs;
 
@@ -75,7 +74,7 @@ namespace MICE.WPF.ViewModels
 
         public bool IsPoweredOn
         {
-            get => this.NES?.IsPoweredOn ?? false;
+            get => this.machine.IsPoweredOn;
             set
             {
                 if (value)
@@ -108,9 +107,9 @@ namespace MICE.WPF.ViewModels
         {
             this.StopEmulation();
 
-            this.Cartridge = new NESLoader().Load<NESCartridge>(fileName);
+            this.machine.LoadFile(fileName);
+            this.Cartridge = this.machine.Cartridge!;
             this.CartridgeName = System.IO.Path.GetFileNameWithoutExtension(fileName);
-            this.NES.Load(this.Cartridge);
 
             this.PowerOn();
         }
@@ -124,7 +123,7 @@ namespace MICE.WPF.ViewModels
 
             this.StopEmulation();
 
-            this.NES.PowerOn();
+            this.machine.PowerOn();
             this.IsPaused = false;
             this.NotifyPropertyChanged(nameof(this.IsPoweredOn));
 
@@ -139,14 +138,28 @@ namespace MICE.WPF.ViewModels
 
         public void Step() => this.NES.Step();
 
-        // A soft reset restarts the cartridge; NES.Reset would start NES.Run, which isn't frame limited.
-        public void Reset() => this.PowerOn();
+        /// <summary>
+        /// Presses the reset button (RAM is kept).
+        /// </summary>
+        public void Reset()
+        {
+            this.StopEmulation();
+            this.machine.SoftReset();
+            this.StartEmulation();
+        }
+
+        /// <summary>
+        /// Power-cycles the console.
+        /// </summary>
+        public void HardReset() => this.PowerOn();
 
         public void PowerOff()
         {
             this.StopEmulation();
 
-            this.NES.PowerOff();
+            // Powering off also saves battery-backed RAM.
+            this.machine.PowerOff();
+            this.audio?.Clear();
             this.IsPaused = false;
             this.NotifyPropertyChanged(nameof(this.IsPoweredOn));
         }
@@ -212,11 +225,18 @@ namespace MICE.WPF.ViewModels
         }
 
         /// <summary>
-        /// Runs the emulator at the NES's own frame rate, sleeping between frames.
+        /// Runs the emulator at the NES's own frame rate. With sound, the sound card sets the pace: a frame runs whenever
+        /// the queue drops below a few frames. Without it, a timer does.
         /// </summary>
         private void RunFrames(CancellationToken token)
         {
-            var frameTime = TimeSpan.FromSeconds(1.0 / Constants.FramesPerSecond);
+            if (this.audio != null)
+            {
+                this.RunFramesWithAudio(token);
+                return;
+            }
+
+            var frameTime = TimeSpan.FromSeconds(1.0 / NESMachine.FramesPerSecond);
             var clock = Stopwatch.StartNew();
             var nextFrame = frameTime;
 
@@ -230,7 +250,8 @@ namespace MICE.WPF.ViewModels
                     continue;
                 }
 
-                this.NES.StepFrame();
+                this.machine.RunFrame();
+                this.machine.ReadAudio(this.samples);
 
                 // If the emulator fell more than a few frames behind, don't try to catch up all at once.
                 if (clock.Elapsed - nextFrame > frameTime * 4)
@@ -253,16 +274,35 @@ namespace MICE.WPF.ViewModels
             }
         }
 
-        private void OnCartridgeLoaded(object sender, CartridgeLoadedArgs e)
+        private void RunFramesWithAudio(CancellationToken token)
         {
-        }
+            while (!token.IsCancellationRequested)
+            {
+                if (this.IsPaused)
+                {
+                    this.audio!.Clear();
+                    token.WaitHandle.WaitOne(10);
+                    continue;
+                }
 
-        private void OnFrameFinished(object sender, FrameCompleteArgs e)
-        {
-        }
+                this.machine.RunFrame();
 
-        private void OnStepCompleted(object sender, NintendoStepArgs e)
-        {
+                int count;
+                while ((count = this.machine.ReadAudio(this.samples)) > 0)
+                {
+                    if (this.IsMuted)
+                    {
+                        Array.Clear(this.samples, 0, count);
+                    }
+
+                    this.audio!.Push(this.samples.AsSpan(0, count));
+                }
+
+                while (this.audio!.QueuedBytes > Constants.TargetQueuedBytes && !token.IsCancellationRequested)
+                {
+                    token.WaitHandle.WaitOne(1);
+                }
+            }
         }
 
         public event PropertyChangedEventHandler PropertyChanged;
@@ -270,7 +310,7 @@ namespace MICE.WPF.ViewModels
         private void NotifyPropertyChanged([CallerMemberName] String propertyName = "")
             => this.PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
 
-        public void InputChanged(object inputs) => this.Controller1.InputsChanged((NESInputs)inputs);
+        public void InputChanged(object inputs) => this.machine.SetButtons((NESInputs)inputs);
 
         public ILoader GetLoader() => this.NES.GetLoader();
 
@@ -280,6 +320,15 @@ namespace MICE.WPF.ViewModels
 
             this.Cartridge = cartridge as NESCartridge;
             this.NES.Load(cartridge);
+        }
+
+        /// <summary>
+        /// Stops the emulation and closes the audio device (when the window closes).
+        /// </summary>
+        public void Shutdown()
+        {
+            this.PowerOff();
+            this.audio?.Dispose();
         }
     }
 }
