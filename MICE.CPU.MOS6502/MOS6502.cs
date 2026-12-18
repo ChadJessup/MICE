@@ -416,6 +416,21 @@ namespace MICE.CPU.MOS6502
         /// <summary>
         /// Spends a cycle reading memory, without letting a DMA halt the CPU first (used by DMA itself).
         /// </summary>
+        /// <summary>
+        /// Starts a cycle whose memory access someone else does (a DMA unit reading through the CPU's bus); finish it
+        /// with <see cref="EndExternalCycle"/>.
+        /// </summary>
+        public void StartExternalCycle()
+        {
+            ++this.CurrentCycle;
+            this.cycleStart();
+        }
+
+        /// <summary>
+        /// Ends a cycle started with <see cref="StartExternalCycle"/>.
+        /// </summary>
+        public void EndExternalCycle() => this.cycleEnd();
+
         public byte ReadCycle(ushort address)
         {
             ++this.CurrentCycle;
@@ -474,26 +489,38 @@ namespace MICE.CPU.MOS6502
 
         public void StackPushShort(ushort value)
         {
-            this.DummyReadCycle();
+            // JSR's internal cycle reads the stack (no effect except on the data bus).
+            this.DummyReadCycle(this.StackAddress);
             this.StackPushByte((byte)(value >> 8));
             this.StackPushByte((byte)(value & 0b11111111));
         }
 
+        /// <summary>
+        /// Pushes a byte: a real write cycle to $0100 + SP (so it drives the data bus), then SP moves down.
+        /// </summary>
         public void StackPushByte(byte value)
         {
-            this.CycleFinished();
-            this.stack.Push(value);
+            this.WriteByteAt(this.StackAddress, value);
+            this.Registers.SP.Write((byte)(this.Registers.SP.Read() - 1));
         }
 
+        /// <summary>
+        /// Pulls a byte: SP moves up, then a real read cycle from $0100 + SP.
+        /// </summary>
         public byte StackPopByte()
         {
-            this.DummyReadCycle();
-            return this.stack.PopByte();
+            this.Registers.SP.Write((byte)(this.Registers.SP.Read() + 1));
+            return this.ReadByteAt(this.StackAddress);
         }
+
+        /// <summary>
+        /// Gets the address the stack pointer points at ($0100 + SP).
+        /// </summary>
+        public ushort StackAddress => (ushort)(0x0100 | this.Registers.SP.Read());
 
         public ushort StackPopShort()
         {
-            this.DummyReadCycle();
+            this.DummyReadCycle(this.StackAddress);
             var low = this.StackPopByte();
             var high = this.StackPopByte();
 

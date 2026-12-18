@@ -67,6 +67,7 @@ namespace MICE.Nintendo
 
             this.CPU = (Ricoh2A03)this.context.CPU;
             this.CPUMemoryMap = this.CPU.MemoryMap;
+            this.rawMemoryMap = (NESRawMemoryMap)this.CPUMemoryMap;
             this.APU = this.context.APU;
 
             this.InputHandler = context.InputHandler;
@@ -218,6 +219,20 @@ namespace MICE.Nintendo
 
             this.CPU.IsDMARequested = false;
 
+            // An aborted DMA only gets its halt cycle, and only if it could halt when scheduled (not delayed by a write).
+            if (this.APU.IsDMCDMAAborted)
+            {
+                if (this.CPU.CurrentCycle + 1 == this.GetDMCHaltCycle())
+                {
+                    this.DMADummyRead(cpuReadAddress, isFirst: true);
+                }
+
+                this.APU.CancelDMCDMA();
+                this.isDMCScheduled = false;
+                this.CPU.IsDMARequested = this.isOAMDMAPending;
+                return;
+            }
+
             // Halt and dummy cycles. The controller ports see back-to-back reads as one read, so of these
             // repeated reads only the first one clocks a controller.
             this.DMADummyRead(cpuReadAddress, isFirst: true);
@@ -234,7 +249,7 @@ namespace MICE.Nintendo
 
         private void ReadDMCSample()
         {
-            var sample = this.CPU.ReadCycle(this.APU.DMCAddress);
+            var sample = this.ReadCycleForDMA(this.APU.DMCAddress);
             this.APU.SetDMCSample(sample);
 
             // Only now, after the APU took the byte (and cleared its request), so the read cycle's end doesn't
@@ -248,6 +263,22 @@ namespace MICE.Nintendo
         /// Which parity is "get" was chosen to match the test ROMs (cpu_interrupts_v2 4-irq_and_dma, sprdma_and_dmc_dma).
         /// </summary>
         private static bool IsGetCycle(long cycle) => (cycle & 1) == 1;
+
+        private NESRawMemoryMap rawMemoryMap;
+        private ushort dmaCPUAddress;
+        private int dmaPreviousInternalAddress;
+
+        /// <summary>
+        /// A DMA read cycle: the 2A03's registers answer according to where the halted CPU was reading (see
+        /// <see cref="NESRawMemoryMap.ReadForDMA"/>).
+        /// </summary>
+        private byte ReadCycleForDMA(ushort address)
+        {
+            this.CPU.StartExternalCycle();
+            var value = this.rawMemoryMap.ReadForDMA(address, this.dmaCPUAddress, ref this.dmaPreviousInternalAddress);
+            this.CPU.EndExternalCycle();
+            return value;
+        }
 
         private void DMADummyRead(ushort address, bool isFirst)
         {
@@ -274,6 +305,11 @@ namespace MICE.Nintendo
             // The CPU sees the APU's IRQ output as it was going into this cycle.
             this.apuIRQLine = this.APU.IRQLine;
             this.APU.Step();
+
+            if (this.rawMemoryMap.IsStrobePending && IsGetCycle(this.CPU.CurrentCycle))
+            {
+                this.rawMemoryMap.ApplyPendingStrobe();
+            }
 
             this.HandleInterrupts();
         }
@@ -429,6 +465,9 @@ namespace MICE.Nintendo
         /// </summary>
         private void RunDMA(ushort cpuReadAddress)
         {
+            this.dmaCPUAddress = cpuReadAddress;
+            this.dmaPreviousInternalAddress = cpuReadAddress;
+
             if (this.isOAMDMAPending)
             {
                 this.isOAMDMAPending = false;
@@ -440,64 +479,78 @@ namespace MICE.Nintendo
             }
         }
 
+        /// <summary>
+        /// OAM DMA, cycle by cycle, together with any DMC DMA that comes due meanwhile. OAM DMA halts on the CPU's read,
+        /// aligns to a get cycle and then does 256 get/put pairs. A DMC DMA needs a halt and a dummy cycle, then a get
+        /// cycle for its read. Cycles where neither DMA accesses memory (halts, dummies, alignment) overlap each other and
+        /// the other DMA's accesses; only the DMC's read takes a cycle away from OAM DMA. Those no-op cycles repeat the
+        /// CPU's pending read.
+        /// </summary>
         private void DMATransfer(ushort cpuReadAddress)
         {
             this.isInDMA = true;
             ushort readAddress = (ushort)(this.oamDMAPage << 8);
-            var lastCycle = CPU.CurrentCycle;
-
-            // OAM DMA halts the CPU on this read cycle (the CPU's read is repeated); if the next cycle isn't a get cycle
-            // it needs an alignment cycle, so that the 256 read/write pairs read on get cycles: 513 or 514 cycles in all.
-            this.DMADummyRead(cpuReadAddress, isFirst: true);
-            if (!IsGetCycle(CPU.CurrentCycle + 1))
-            {
-                this.DMADummyRead(cpuReadAddress, isFirst: false);
-            }
-
             var oamAddress = this.PPU.Registers.OAMADDR.ReadInternal();
 
-            for (int i = 0; i < 256; i++)
+            var oamIndex = 0;
+            var isOAMHalted = false;
+            var isWritePending = false;
+            byte pendingByte = 0;
+            var dmcNoOpCycles = -1;
+            var isFirstCycle = true;
+
+            while (oamIndex < 256 || isWritePending || dmcNoOpCycles >= 0)
             {
-                // A DMC DMA during OAM DMA overlaps its halt/dummy/alignment with OAM's own cycles: it only takes over
-                // a get cycle for its read, then OAM needs a cycle to realign. 2 cycles in the common case.
-                if (this.isDMCScheduled && CPU.CurrentCycle + 1 >= GetDMCReadCycle(this.GetDMCHaltCycle()))
+                var cycle = CPU.CurrentCycle + 1;
+                var isGet = IsGetCycle(cycle);
+
+                // A DMC DMA becomes active on its halt cycle.
+                if (dmcNoOpCycles < 0 && this.isDMCScheduled && cycle >= this.GetDMCHaltCycle())
                 {
+                    dmcNoOpCycles = 0;
+                }
+
+                if (dmcNoOpCycles >= 2 && isGet)
+                {
+                    // The DMC's read.
                     this.ReadDMCSample();
-                    CPU.CycleFinished();
+                    dmcNoOpCycles = -1;
                 }
-
-                // Read (get) cycle.
-                var readByte = CPU.ReadCycle((ushort)(readAddress + i));
-
-                // Write (put) cycle... OAMADDR wraps around within the 256 bytes of OAM.
-                CPU.CycleFinished();
-                this.PPU.WriteOAM((byte)(oamAddress + i), readByte);
-            }
-
-            // A DMC DMA that came due at the very end overlaps what it can with the last OAM cycles: 1 extra cycle if
-            // its halt was on the second-to-last write, 3 if on the last.
-            if (this.isDMCScheduled)
-            {
-                var dmcRead = GetDMCReadCycle(Math.Max(this.GetDMCHaltCycle(), CPU.CurrentCycle));
-                while (CPU.CurrentCycle + 1 < dmcRead)
+                else if (isWritePending && !isGet)
                 {
+                    // OAM's write (put) to $2004, which drives the data bus. OAMADDR wraps around within OAM.
                     CPU.CycleFinished();
+                    this.rawMemoryMap.DriveDataBus(pendingByte);
+                    this.PPU.WriteOAM((byte)(oamAddress + oamIndex - 1), pendingByte);
+                    isWritePending = false;
+                }
+                else if (isOAMHalted && !isWritePending && oamIndex < 256 && isGet)
+                {
+                    // OAM's read (get).
+                    pendingByte = this.ReadCycleForDMA((ushort)(readAddress + oamIndex));
+                    oamIndex++;
+                    isWritePending = true;
+                }
+                else
+                {
+                    // Halt, dummy or alignment: the CPU's read is repeated.
+                    this.DMADummyRead(cpuReadAddress, isFirst: isFirstCycle);
                 }
 
-                this.ReadDMCSample();
+                isFirstCycle = false;
+                isOAMHalted = true;
+                if (dmcNoOpCycles >= 0)
+                {
+                    dmcNoOpCycles++;
+                }
+
+                // A DMC DMA that isn't due yet when OAM DMA is over runs on its own later.
+                if (oamIndex == 256 && !isWritePending && dmcNoOpCycles < 0)
+                {
+                    break;
+                }
             }
 
-            //this.CPUMemoryMap.BulkTransfer(readAddress, this.PPU.PrimaryOAM.Data, this.PPU.Registers.OAMADDR, 256);
-
-            //for (int i = 0; i < extraCycles; i++)
-            //{
-            //    CPU.CycleFinished();
-            //}
-
-            if (NES.IsDebug)
-            {
-                Log.Verbose(" - [Sprite DMA Start - Cycle: {startCycle}] - [Sprite DMA End - Cycle: {currentCycle}]", lastCycle, this.CPU.CurrentCycle + 1);
-            }
             this.isInDMA = false;
         }
 

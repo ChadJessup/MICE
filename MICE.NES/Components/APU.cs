@@ -337,8 +337,35 @@ namespace MICE.Nintendo.Components
             {
                 this.IsDMCDMAPending = true;
                 this.IsDMCLoadDMA = isLoad;
+                this.IsDMCDMAAborted = false;
             }
+            else if (this.isDMCAbortPending && !isLoad && !this.IsDMCDMAPending)
+            {
+                // Playback was stopped just before this reload: the DMA still starts, and is aborted after its halt.
+                this.IsDMCDMAPending = true;
+                this.IsDMCLoadDMA = false;
+                this.IsDMCDMAAborted = true;
+            }
+
+            this.isDMCAbortPending = false;
         }
+
+        /// <summary>
+        /// Gets a value indicating whether the pending DMC DMA is one that's aborted after its halt cycle.
+        /// </summary>
+        public bool IsDMCDMAAborted { get; private set; }
+
+        /// <summary>
+        /// Drops an aborted DMC DMA once it has had its halt cycle (or couldn't halt).
+        /// </summary>
+        public void CancelDMCDMA()
+        {
+            this.IsDMCDMAPending = false;
+            this.IsDMCDMAAborted = false;
+        }
+
+        private bool isDMCAbortPending;
+
 
         /// <summary>
         /// Delivers the byte fetched by a DMC DMA.
@@ -362,12 +389,23 @@ namespace MICE.Nintendo.Components
                 {
                     this.RestartSample();
                 }
-                else if (this.dmcIRQEnabled)
+                else
                 {
-                    this.DMCIRQ = true;
+                    // The sample just ended. If that's right before a reload would be scheduled, the reload DMA still
+                    // starts and is aborted after its halt (an "implicit" abort).
+                    if (this.dmcBitsRemaining == 1 && this.dmcTimer + 1 <= 2)
+                    {
+                        this.isDMCAbortPending = true;
+                    }
+
+                    if (this.dmcIRQEnabled)
+                    {
+                        this.DMCIRQ = true;
+                    }
                 }
             }
         }
+
 
         private void RestartSample()
         {
@@ -434,9 +472,21 @@ namespace MICE.Nintendo.Components
                     this.lengthCounters[(address - 0x4003) / 4].Load(value >> 3);
                     break;
                 case 0x4010:
-                    this.dmcIRQEnabled = (value & 0x80) != 0;
-                    this.dmcLoop = (value & 0x40) != 0;
-                    this.dmcPeriod = Constants.DMCRates[value & 0x0F] - 1;
+                    {
+                        this.dmcIRQEnabled = (value & 0x80) != 0;
+                        this.dmcLoop = (value & 0x40) != 0;
+
+                        // The timer runs on APU cycles (2 CPU cycles). A write in the same APU cycle as a reload, i.e. the
+                        // CPU cycle right after our reload, still changes the value it reloaded with.
+                        var newPeriod = Constants.DMCRates[value & 0x0F] - 1;
+                        if (this.dmcTimer == this.dmcPeriod && this.dmcTimer != newPeriod)
+                        {
+                            this.dmcTimer = newPeriod;
+                        }
+
+                        this.dmcPeriod = newPeriod;
+                    }
+
                     if (!this.dmcIRQEnabled)
                     {
                         this.DMCIRQ = false;
@@ -459,6 +509,18 @@ namespace MICE.Nintendo.Components
 
                     if ((value & 0x10) == 0)
                     {
+                        // Stopping playback in the APU cycle before a reload DMA would be scheduled doesn't stop that DMA
+                        // from starting: it's aborted after its halt cycle.
+                        if (this.dmcBytesRemaining > 0 && this.dmcBitsRemaining == 1 && !this.dmcBufferEmpty)
+                        {
+                            // That's the reload falling on this CPU cycle or the next (2 or 3 cycles before its halt).
+                            var cyclesToReload = this.dmcTimer + 1;
+                            if (cyclesToReload <= 2)
+                            {
+                                this.isDMCAbortPending = true;
+                            }
+                        }
+
                         this.dmcBytesRemaining = 0;
                     }
                     else if (this.dmcBytesRemaining == 0)

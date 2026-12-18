@@ -353,8 +353,8 @@ namespace MICE.CPU.MOS6502
         [MOS6502Opcode(0x68, "PLA", AddressingModes.Implied, timing: 4, length: 1)]
         public void PLA(OpcodeContainer container, ushort address)
         {
-            // Dummy Read
-            CPU.DummyReadCycle();
+            // Dummy read of the stack while the stack pointer is incremented.
+            CPU.DummyReadCycle(CPU.StackAddress);
 
             this.WriteByteToRegister(CPU.Registers.A, CPU.StackPopByte(), S: true, Z: true);
         }
@@ -365,8 +365,8 @@ namespace MICE.CPU.MOS6502
         [MOS6502Opcode(0x28, "PLP", AddressingModes.Implied, timing: 4, length: 1)]
         public void PLP(OpcodeContainer container, ushort address)
         {
-            // Dummy read while the stack pointer is incremented.
-            CPU.DummyReadCycle();
+            // Dummy read of the stack while the stack pointer is incremented.
+            CPU.DummyReadCycle(CPU.StackAddress);
 
             this.WriteByteToRegister(CPU.Registers.P, CPU.StackPopByte(), S: false, Z: false);
             CPU.WillBreak = false;
@@ -487,20 +487,25 @@ namespace MICE.CPU.MOS6502
         [MOS6502Opcode(0x60, "RTS", AddressingModes.Implied, timing: 6, length: 3, verify: false)]
         public void RTS(OpcodeContainer container, ushort address)
         {
-            // Increment PC value.
-            CPU.DummyReadCycle();
+            // Dummy read of the stack, pull the return address, then a dummy read at it while it's incremented.
+            var returnAddress = CPU.StackPopShort();
+            CPU.DummyReadCycle(returnAddress);
 
-            CPU.SetPCTo((ushort)(CPU.StackPopShort() + 1));
+            CPU.SetPCTo((ushort)(returnAddress + 1));
         }
 
         [MOS6502Opcode(0x40, "RTI", AddressingModes.Implied, timing: 6, length: 1, verify: false)]
         public void RTI(OpcodeContainer container, ushort address)
         {
+            // Dummy read of the stack, then pull P and the return address.
+            CPU.DummyReadCycle(CPU.StackAddress);
             this.WriteByteToRegister(CPU.Registers.P, CPU.StackPopByte(), S: false, Z: false);
             CPU.WillBreak = false;
             CPU.Reserved = true;
 
-            CPU.SetPCTo(CPU.StackPopShort());
+            var low = CPU.StackPopByte();
+            var high = CPU.StackPopByte();
+            CPU.SetPCTo((ushort)((high << 8) | low));
         }
 
         #endregion

@@ -91,6 +91,12 @@ namespace MICE.Nintendo
         /// </summary>
         private byte dataBus;
 
+        /// <summary>
+        /// The 2A03's internal data bus. It follows every read and write, $4015 reads included (which never reach the
+        /// external bus), and it's what the controller ports' open-bus bits come from.
+        /// </summary>
+        private byte internalBus;
+
         public NESRawMemoryMap(PPURegisters ppuRegisters, InputHandler inputHandler, APU apu) : base()
         {
             this.ppuRegisters = ppuRegisters;
@@ -127,25 +133,121 @@ namespace MICE.Nintendo
                 // $4015 is read inside the 2A03, so the external data bus keeps its old value.
                 if (index == 0x4015)
                 {
+                    this.internalBus = value;
                     return value;
                 }
             }
 
             this.dataBus = value;
+            this.internalBus = value;
             return value;
         }
+
+        /// <summary>
+        /// A DMA read (OAM or DMC) while the CPU is halted on a read of <paramref name="cpuAddress"/>. The 2A03's APU and
+        /// I/O registers ($4000-$401F) answer according to the CPU's address bus, not the DMA's:
+        /// - with the CPU elsewhere, a DMA read of $4000-$401F gets open bus;
+        /// - with the CPU halted on $4000-$401F, the register at $4000 + (DMA address &amp; $1F) is read too (a bus
+        ///   conflict): a $4015 read clears the frame IRQ flag, a $4016/$4017 read clocks the controller, and the bus
+        ///   gets the controller bits under the DMA byte's top 3 bits.
+        /// </summary>
+        /// <param name="previousInternalAddress">The internal register last read in this DMA (a controller read twice
+        /// in a row is only clocked once).</param>
+        public byte ReadForDMA(int address, int cpuAddress, ref int previousInternalAddress)
+        {
+            // DMA reads only see and drive the external data bus; the 2A03's internal bus keeps the CPU's last value.
+            var internalBus = this.internalBus;
+            this.internalBus = this.dataBus;
+            var value = this.ReadForDMACore(address, cpuAddress, ref previousInternalAddress);
+            this.internalBus = internalBus;
+            return value;
+        }
+
+        private byte ReadForDMACore(int address, int cpuAddress, ref int previousInternalAddress)
+        {
+            if ((cpuAddress & 0xFFE0) != 0x4000)
+            {
+                return address >= 0x4000 && address <= 0x401F ? this.dataBus : this.ReadByte(address);
+            }
+
+            var internalAddress = 0x4000 | (address & 0x1F);
+            var isSameAddress = internalAddress == address;
+            byte value;
+
+            switch (internalAddress)
+            {
+                case 0x4015:
+                    value = this.ReadByte(internalAddress);
+                    if (!isSameAddress)
+                    {
+                        // The DMA's own read on the external bus (which leaves the internal bus with that value too).
+                        this.ReadByte(address);
+                    }
+
+                    break;
+
+                case 0x4016:
+                case 0x4017:
+                    value = previousInternalAddress == internalAddress ? this.dataBus : this.ReadByte(internalAddress);
+                    if (!isSameAddress)
+                    {
+                        // One read with two drivers: the open-bus bits (5-7) come from the DMA's byte, the rest from the
+                        // controller port, and that's what ends up on the bus.
+                        var external = this.ReadByte(address);
+                        value = (byte)((external & 0xE0) | (value & 0x1F));
+                        this.dataBus = value;
+                    }
+
+                    break;
+
+                default:
+                    value = this.ReadByte(address);
+                    break;
+            }
+
+            previousInternalAddress = internalAddress;
+            return value;
+        }
+
+        private byte pendingStrobe;
+
+        /// <summary>
+        /// Gets a value indicating whether a $4016 write is waiting to reach the controller ports.
+        /// </summary>
+        public bool IsStrobePending { get; private set; }
+
+        /// <summary>
+        /// Called at the end of each "get" CPU cycle: the last value written to $4016 reaches the controller ports. A value
+        /// overwritten before then (written on a "put" cycle, then again on the next "get" cycle) never strobes them.
+        /// </summary>
+        public void ApplyPendingStrobe()
+        {
+            if (!this.IsStrobePending)
+            {
+                return;
+            }
+
+            this.IsStrobePending = false;
+            this.Controller1?.Write(0x4016, this.pendingStrobe);
+            this.Controller2?.Write(0x4016, this.pendingStrobe);
+        }
+
+        /// <summary>
+        /// OAM DMA's writes to $2004 don't go through the address decoding, but still drive the external data bus.
+        /// </summary>
+        public void DriveDataBus(byte value) => this.dataBus = value;
 
         private byte ReadIORegister(int index)
         {
             switch (index)
             {
                 case 0x4015:
-                    return this.apu.ReadStatus(this.dataBus);
+                    return this.apu.ReadStatus(this.internalBus);
                 case 0x4016:
-                    // Controllers drive the low bits; the rest is open bus.
-                    return (byte)((this.dataBus & 0xE0) | ((this.Controller1?.ReadByte(index) ?? 0) & 0x1F));
+                    // Controllers drive the low bits; the rest is the internal bus.
+                    return (byte)((this.internalBus & 0xE0) | ((this.Controller1?.ReadByte(index) ?? 0) & 0x1F));
                 case 0x4017:
-                    return (byte)((this.dataBus & 0xE0) | ((this.Controller2?.ReadByte(index) ?? 0) & 0x1F));
+                    return (byte)((this.internalBus & 0xE0) | ((this.Controller2?.ReadByte(index) ?? 0) & 0x1F));
                 default:
                     // Write-only APU registers, $4014, and unused space up to $5FFF: open bus.
                     return this.dataBus;
@@ -183,6 +285,7 @@ namespace MICE.Nintendo
         public void Write(int index, byte value)
         {
             this.dataBus = value;
+            this.internalBus = value;
 
             // Internal RAM, mirrored every 2KB up to $1FFF.
             if (index < 0x2000)
@@ -227,9 +330,10 @@ namespace MICE.Nintendo
                     this.ppuRegisters.OAMDMA.Write(value);
                     break;
                 case 0x4016:
-                    // The strobe line at $4016 goes to both controller ports.
-                    this.Controller1?.Write(index, value);
-                    this.Controller2?.Write(index, value);
+                    // The strobe line at $4016 goes to both controller ports, but the 2A03 only updates its output pins
+                    // when a "get" cycle ends (see ApplyPendingStrobe).
+                    this.pendingStrobe = value;
+                    this.IsStrobePending = true;
                     break;
                 default:
                     // $4000-$4013, $4015 and $4017 (the frame counter, not controller 2) are APU registers.
