@@ -1,12 +1,11 @@
-﻿using MICE.Common.Interfaces;
+using MICE.Common.Interfaces;
+using MICE.Nintendo.Hosting;
 using MICE.Nintendo.Interfaces;
 using MICE.Nintendo.Mappers;
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using Serilog;
-using System.Reflection;
 
 namespace MICE.Nintendo.Loaders
 {
@@ -14,10 +13,17 @@ namespace MICE.Nintendo.Loaders
     {
         private static class Constants
         {
-            public static Dictionary<MemoryMapperIds, (Type Mapper, MapperAttribute Details)> Mappers { get; } = Assembly.GetExecutingAssembly().GetTypes()
-                .Where(t => t.CustomAttributes.Any(ca => ca.AttributeType == typeof(MapperAttribute)))
-                .Select(t => new { type = t, attr = t.GetCustomAttribute<MapperAttribute>() })
-                .ToDictionary(t => t.attr.Id, t => (t.type, t.attr));
+            // Every supported mapper, listed explicitly (no reflection, so trimmed and AOT builds such as WebAssembly keep them).
+            public static Dictionary<MemoryMapperIds, Func<NESCartridge, MemoryMapperIds, IMemoryManagementController>> Mappers { get; } = new()
+            {
+                [MemoryMapperIds.NROM2] = (cartridge, id) => new NROM2(cartridge, id),
+                [MemoryMapperIds.NROM] = (cartridge, id) => new NROM(cartridge, id),
+                [MemoryMapperIds.MMC1] = (cartridge, id) => new MMC1(cartridge, id),
+                [MemoryMapperIds.UNROM] = (cartridge, id) => new UNROM(cartridge, id),
+                [MemoryMapperIds.CNROM] = (cartridge, id) => new CNROM(cartridge, id),
+                [MemoryMapperIds.MMC3] = (cartridge, id) => new MMC3(cartridge, id),
+                [MemoryMapperIds.GNROM] = (cartridge, id) => new GNROM(cartridge, id),
+            };
         }
 
         private bool WasMapperInitialized { get; set; }
@@ -37,49 +43,65 @@ namespace MICE.Nintendo.Loaders
         public bool HasBattery { get; set; }
 
         /// <summary>
-        /// Gets or sets the file battery-backed PRG-RAM is kept in between sessions (null: don't keep it).
+        /// Gets or sets where battery-backed PRG-RAM is kept between sessions (null: it isn't kept).
         /// </summary>
-        public string? BatteryFilePath { get; set; }
+        public IBatteryStorage? BatteryStorage { get; set; }
+
+        /// <summary>
+        /// Gets or sets the key the save is kept under in <see cref="BatteryStorage"/> (for files, the .sav path).
+        /// </summary>
+        public string? BatteryKey { get; set; }
 
         // The PRG-RAM as last loaded or saved, so saving can skip writes when nothing changed.
         private byte[]? lastSavedBatteryRAM;
 
         private int BatteryRAMSize => Math.Min(this.ProgramRAMSize > 0 ? this.ProgramRAMSize : 0x2000, this.SRAM.Length);
 
+        private bool KeepsBatteryRAM => this.HasBattery && this.BatteryStorage != null && this.BatteryKey != null;
+
         /// <summary>
-        /// Loads battery-backed PRG-RAM from <see cref="BatteryFilePath"/>, if the cartridge has a battery and the file exists.
+        /// Uses <paramref name="storage"/> to keep battery-backed PRG-RAM under <paramref name="key"/>, and loads what it has.
+        /// </summary>
+        public void UseBatteryStorage(IBatteryStorage storage, string key)
+        {
+            this.BatteryStorage = storage;
+            this.BatteryKey = key;
+            this.LoadBatteryRAM();
+        }
+
+        /// <summary>
+        /// Loads battery-backed PRG-RAM from <see cref="BatteryStorage"/>, if the cartridge has a battery and a save exists.
         /// </summary>
         public void LoadBatteryRAM()
         {
-            if (!this.HasBattery || this.BatteryFilePath == null)
+            if (!this.KeepsBatteryRAM)
             {
                 return;
             }
 
             try
             {
-                if (File.Exists(this.BatteryFilePath))
+                var data = this.BatteryStorage!.Load(this.BatteryKey!);
+                if (data != null)
                 {
-                    var data = File.ReadAllBytes(this.BatteryFilePath);
                     Array.Copy(data, this.SRAM, Math.Min(data.Length, this.BatteryRAMSize));
                 }
             }
-            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            catch (Exception ex)
             {
-                Log.Warning("Unable to load battery RAM from {path}: {message}", this.BatteryFilePath, ex.Message);
+                Log.Warning("Unable to load battery RAM {key}: {message}", this.BatteryKey, ex.Message);
             }
 
             this.lastSavedBatteryRAM = this.SRAM.AsSpan(0, this.BatteryRAMSize).ToArray();
         }
 
         /// <summary>
-        /// Writes battery-backed PRG-RAM to <see cref="BatteryFilePath"/> if it changed since it was last loaded or saved.
-        /// The file is written to a temporary file first and then moved over, so a crash can't leave half a save.
+        /// Saves battery-backed PRG-RAM to <see cref="BatteryStorage"/> if it changed since it was last loaded or saved.
         /// </summary>
-        /// <returns>True if the file was written.</returns>
+        /// <returns>True if it was saved.</returns>
         public bool SaveBatteryRAM()
         {
-            if (!this.HasBattery || this.BatteryFilePath == null)
+            if (!this.KeepsBatteryRAM)
             {
                 return false;
             }
@@ -92,15 +114,13 @@ namespace MICE.Nintendo.Loaders
 
             try
             {
-                var temporaryPath = this.BatteryFilePath + ".tmp";
-                File.WriteAllBytes(temporaryPath, current.ToArray());
-                File.Move(temporaryPath, this.BatteryFilePath, overwrite: true);
+                this.BatteryStorage!.Save(this.BatteryKey!, current);
                 this.lastSavedBatteryRAM = current.ToArray();
                 return true;
             }
-            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            catch (Exception ex)
             {
-                Log.Warning("Unable to save battery RAM to {path}: {message}", this.BatteryFilePath, ex.Message);
+                Log.Warning("Unable to save battery RAM {key}: {message}", this.BatteryKey, ex.Message);
                 return false;
             }
         }
@@ -123,9 +143,9 @@ namespace MICE.Nintendo.Loaders
                 throw new InvalidOperationException("Cannot initialize a cartridge's mapper twice.");
             }
 
-            if (Constants.Mappers.TryGetValue(memoryMapperId, out var mappedTuple))
+            if (Constants.Mappers.TryGetValue(memoryMapperId, out var createMapper))
             {
-                this.Mapper = (IMemoryManagementController)Activator.CreateInstance(mappedTuple.Mapper, this, memoryMapperId);
+                this.Mapper = createMapper(this, memoryMapperId);
                 this.WasMapperInitialized = true;
 
                 this.MapperId = memoryMapperId;

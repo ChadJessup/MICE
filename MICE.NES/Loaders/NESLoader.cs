@@ -1,4 +1,5 @@
-﻿using MICE.Common.Interfaces;
+using MICE.Common.Interfaces;
+using MICE.Nintendo.Hosting;
 using System.IO;
 
 namespace MICE.Nintendo.Loaders
@@ -27,8 +28,7 @@ namespace MICE.Nintendo.Loaders
 
             if (this.UseBatteryFiles && cartridge is NESCartridge nesCartridge && nesCartridge.HasBattery)
             {
-                nesCartridge.BatteryFilePath = Path.ChangeExtension(filePath, ".sav");
-                nesCartridge.LoadBatteryRAM();
+                nesCartridge.UseBatteryStorage(FileBatteryStorage.Instance, FileBatteryStorage.KeyForRom(filePath));
             }
 
             return (TCartridge)cartridge;

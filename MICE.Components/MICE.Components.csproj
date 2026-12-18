@@ -2,9 +2,6 @@
 
   <ItemGroup>
     <PackageReference Include="Serilog" Version="2.10.0-dev-01187" />
-    <PackageReference Include="Serilog.Sinks.ColoredConsole" Version="3.0.1" />
-    <PackageReference Include="Serilog.Sinks.Console" Version="4.0.0-dev-00839" />
-    <PackageReference Include="Serilog.Sinks.File" Version="5.0.0-dev-00880" />
     <PackageReference Include="System.Memory" Version="4.5.4" />
   </ItemGroup>
 
