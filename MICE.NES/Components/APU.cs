@@ -1,3 +1,4 @@
+using MICE.Common.SaveStates;
 using System;
 
 namespace MICE.Nintendo.Components
@@ -56,6 +57,26 @@ namespace MICE.Nintendo.Components
             private int previousCounter;
 
             public void SetHalt(bool halt) => this.newHalt = halt;
+
+            public void SaveState(StateWriter writer)
+            {
+                writer.Write(this.Enabled);
+                writer.Write(this.Halt);
+                writer.Write(this.Counter);
+                writer.Write(this.newHalt);
+                writer.Write(this.reloadValue);
+                writer.Write(this.previousCounter);
+            }
+
+            public void LoadState(ref StateReader reader)
+            {
+                this.Enabled = reader.ReadBool();
+                this.Halt = reader.ReadBool();
+                this.Counter = reader.ReadInt32();
+                this.newHalt = reader.ReadBool();
+                this.reloadValue = reader.ReadInt32();
+                this.previousCounter = reader.ReadInt32();
+            }
 
             public void Load(int index)
             {

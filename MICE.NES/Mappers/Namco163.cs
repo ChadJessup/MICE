@@ -16,7 +16,7 @@ namespace MICE.Nintendo.Mappers
     //   PRG bank at $C000. $E000 is fixed to the last bank.
     // - $F800: the data port address.
     [Mapper(MemoryMapperIds.Namcot106)]
-    public class Namco163 : BankedMapper
+    public partial class Namco163 : BankedMapper
     {
         private readonly Namco163Audio audio = new Namco163Audio();
         private readonly int[] characterRegisters = new int[8];
@@ -163,7 +163,7 @@ namespace MICE.Nintendo.Mappers
     /// The chip updates one channel every 15 CPU cycles, in turn, and outputs each in turn too; that multiplexing is
     /// averaged here, so more channels mean each is quieter, as on hardware.
     /// </summary>
-    public sealed class Namco163Audio : IExpansionAudio
+    public sealed partial class Namco163Audio : IExpansionAudio
     {
         /// <summary>
         /// One step of (sample - 8) * volume relative to the APU mix: a lone channel at full volume is about 0.25.

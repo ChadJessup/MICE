@@ -15,7 +15,7 @@ namespace MICE.Nintendo.Mappers
     // 2KB banks R4, R5 at $1000-$1FFF.
     [Mapper(MemoryMapperIds.VRC6)]
     [Mapper(MemoryMapperIds.VRC6b)]
-    public class VRC6 : BankedMapper
+    public partial class VRC6 : BankedMapper
     {
         private readonly bool isVRC6b;
         private readonly VRCIRQ irq = new VRCIRQ();
@@ -141,7 +141,7 @@ namespace MICE.Nintendo.Mappers
     /// <summary>
     /// The VRC6's sound: two pulse channels with 8 duty settings and a sawtooth, all clocked at the CPU rate.
     /// </summary>
-    public sealed class VRC6Audio : IExpansionAudio
+    public sealed partial class VRC6Audio : IExpansionAudio
     {
         /// <summary>
         /// One step of output (pulse volume 0-15, sawtooth 0-31) relative to the APU mix: a full-volume VRC6 pulse is about
@@ -149,7 +149,7 @@ namespace MICE.Nintendo.Mappers
         /// </summary>
         private const float OutputScale = 0.0099f;
 
-        private sealed class Pulse
+        private sealed partial class Pulse
         {
             public int Volume;
             public int Duty;

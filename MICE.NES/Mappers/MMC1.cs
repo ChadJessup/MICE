@@ -1,5 +1,6 @@
 ﻿using MICE.Common.Helpers;
 using MICE.Common.Interfaces;
+using MICE.Common.SaveStates;
 using MICE.Components.CPU;
 using MICE.Nintendo.Loaders;
 using System;
@@ -166,6 +167,54 @@ namespace MICE.Nintendo.Mappers
         }
 
         public override void Write(int index, ushort value) => throw new NotImplementedException();
+
+        /// <summary>
+        /// Writes MMC1's registers, its serial load register and write timing, nametable RAM and CHR-RAM. The bank offsets
+        /// follow from the registers and are worked out again on load.
+        /// </summary>
+        public override void SaveState(StateWriter writer)
+        {
+            base.SaveState(writer);
+            writer.Write(this.Control);
+            writer.Write((int)this.Mirroring);
+            writer.Write(this.characterBank0);
+            writer.Write(this.characterBank1);
+            writer.Write(this.programBank);
+            writer.Write(this.lastCharacterRegister);
+            writer.Write(this.LoadRegister.ReadInternal());
+            writer.Write(this.loadRegisterWriteCount);
+            writer.Write(this.lastWriteCycle);
+
+            writer.WriteBytes(this.nametableRAM);
+            if (this.isCharacterRAM)
+            {
+                writer.WriteBytes(this.characterMemory);
+            }
+        }
+
+        public override void LoadState(ref StateReader reader)
+        {
+            base.LoadState(ref reader);
+            this.ParseControlRegister(reader.ReadByte());
+
+            // At power-on the mirroring comes from the cartridge rather than the control register, so it's kept apart.
+            this.Mirroring = (NametableMirroring)reader.ReadInt32();
+            this.characterBank0 = reader.ReadByte();
+            this.characterBank1 = reader.ReadByte();
+            this.programBank = reader.ReadByte();
+            this.lastCharacterRegister = reader.ReadInt32();
+            this.LoadRegister.WriteInternal(reader.ReadByte());
+            this.loadRegisterWriteCount = reader.ReadInt32();
+            this.lastWriteCycle = reader.ReadInt64();
+
+            reader.ReadBytes(this.nametableRAM);
+            if (this.isCharacterRAM)
+            {
+                reader.ReadBytes(this.characterMemory);
+            }
+
+            this.UpdateBanks();
+        }
 
         public override void CopyBytes(ushort startAddress, Span<byte> destination, int destinationIndex, int length) => throw new NotImplementedException();
 

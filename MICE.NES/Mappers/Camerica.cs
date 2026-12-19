@@ -7,7 +7,7 @@ namespace MICE.Nintendo.Mappers
     // The BF9097 (Fire Hawk, submapper 1) also has a one-screen mirroring bit at $8000-$9FFF bit 4. Without a submapper the
     // mirroring register is enabled by the first write to $9000-$9FFF, which BF9093 games don't make.
     [Mapper(MemoryMapperIds.Camerica)]
-    public class Camerica : BankedMapper
+    public partial class Camerica : BankedMapper
     {
         private bool hasMirroringControl;
 

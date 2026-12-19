@@ -1,5 +1,6 @@
 ﻿using MICE.Common.Interfaces;
 using MICE.Common.Misc;
+using MICE.Common.SaveStates;
 using MICE.Components.Memory;
 using MICE.Nintendo.Interfaces;
 using MICE.Nintendo.Loaders;
@@ -139,6 +140,49 @@ namespace MICE.Nintendo.Mappers
         /// Gets the cartridge's own sound chip, mixed in with the APU's output, or null if it has none.
         /// </summary>
         public virtual IExpansionAudio? ExpansionAudio => null;
+
+        /// <summary>
+        /// Writes the cartridge's state for a save state: its IRQ output and PRG-RAM here, and in each mapper its bank
+        /// registers, IRQ counters, nametable RAM, CHR-RAM and sound chip. Mappers with state of their own override this
+        /// and call it first; <see cref="LoadState"/> must read back exactly what this writes.
+        /// </summary>
+        public virtual void SaveState(StateWriter writer)
+        {
+            writer.BeginSection("Mapper:" + this.GetType().Name);
+            writer.Write(this.IRQLine);
+            writer.WriteBytes(this.cartridge.SRAM);
+        }
+
+        public virtual void LoadState(ref StateReader reader)
+        {
+            reader.BeginSection("Mapper:" + this.GetType().Name);
+            this.IRQLine = reader.ReadBool();
+            reader.ReadBytes(this.cartridge.SRAM);
+        }
+
+        /// <summary>
+        /// Gets the position of a bank (one of the cartridge's ROM or CHR bank arrays) in its list, for a save state.
+        /// </summary>
+        protected static int IndexOfBank(System.Collections.Generic.IList<byte[]> banks, byte[] bank)
+        {
+            for (int i = 0; i < banks.Count; i++)
+            {
+                if (ReferenceEquals(banks[i], bank))
+                {
+                    return i;
+                }
+            }
+
+            throw new System.InvalidOperationException("A mapper's bank isn't one of the cartridge's banks.");
+        }
+
+        /// <summary>
+        /// Gets a bank by the position <see cref="IndexOfBank"/> gave, checking it exists.
+        /// </summary>
+        protected static byte[] BankAt(System.Collections.Generic.IList<byte[]> banks, int index)
+            => index >= 0 && index < banks.Count
+                ? banks[index]
+                : throw new System.IO.InvalidDataException($"Save state names bank {index}, but the cartridge has {banks.Count}.");
 
         public override byte[] GetBytes() => new byte[] { 0x0 };
         public abstract void AddMemorySegment(IMemorySegment memorySegment);

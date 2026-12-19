@@ -1,4 +1,5 @@
 using MICE.Common.Interfaces;
+using MICE.Common.SaveStates;
 using MICE.Nintendo.Loaders;
 using System;
 using System.Linq;
@@ -119,6 +120,32 @@ namespace MICE.Nintendo.Mappers
             for (var i = 0; i < length; i++)
             {
                 destination[destinationIndex + i] = this.ReadByte(startAddress + i);
+            }
+        }
+
+        public override void SaveState(StateWriter writer)
+        {
+            base.SaveState(writer);
+            writer.Write(IndexOfBank(this.cartridge.ProgramROMBanks, this.programROMBank8000));
+            writer.Write(IndexOfBank(this.cartridge.ProgramROMBanks, this.programROMBankC000));
+            writer.Write(this.nametablePage);
+            writer.WriteBytes(this.nametableRAM);
+            if (this.isCharacterRAM)
+            {
+                writer.WriteBytes(this.characterMemory);
+            }
+        }
+
+        public override void LoadState(ref StateReader reader)
+        {
+            base.LoadState(ref reader);
+            this.programROMBank8000 = BankAt(this.cartridge.ProgramROMBanks, reader.ReadInt32());
+            this.programROMBankC000 = BankAt(this.cartridge.ProgramROMBanks, reader.ReadInt32());
+            this.nametablePage = reader.ReadInt32();
+            reader.ReadBytes(this.nametableRAM);
+            if (this.isCharacterRAM)
+            {
+                reader.ReadBytes(this.characterMemory);
             }
         }
 

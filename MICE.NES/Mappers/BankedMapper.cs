@@ -1,4 +1,5 @@
 using MICE.Common.Interfaces;
+using MICE.Common.SaveStates;
 using MICE.Nintendo.Loaders;
 using System;
 using System.Linq;
@@ -109,6 +110,112 @@ namespace MICE.Nintendo.Mappers
         /// Handles a CPU write to $8000-$FFFF (where most mappers have their registers).
         /// </summary>
         protected abstract void WriteRegister(int address, byte value);
+
+        /// <summary>
+        /// Writes the banking state every banked mapper shares: the PRG, CHR and nametable windows, PRG-RAM control,
+        /// nametable RAM and CHR-RAM. A mapper's own registers are written by its override, after these.
+        /// </summary>
+        public override void SaveState(StateWriter writer)
+        {
+            base.SaveState(writer);
+            writer.BeginSection("BankedMapper");
+
+            // MMC5 can have PRG-RAM of its own instead of the cartridge's.
+            var hasOwnProgramRAM = !ReferenceEquals(this.programRAM, this.cartridge.SRAM);
+            writer.Write(hasOwnProgramRAM);
+            if (hasOwnProgramRAM)
+            {
+                writer.WriteBytes(this.programRAM);
+            }
+
+            writer.Write(this.isProgramRAMEnabled);
+            writer.Write(this.isProgramRAMWritable);
+            writer.Write(this.programRAMOffset);
+            writer.Write(this.isROMAt6000);
+            writer.Write(this.rom6000Offset);
+            writer.WriteInts(this.programOffsets);
+
+            for (int i = 0; i < this.characterSlots.Length; i++)
+            {
+                writer.Write(this.GetSlotMemoryId(this.characterSlots[i]));
+            }
+
+            writer.WriteInts(this.characterSlotOffsets);
+            writer.WriteBools(this.isCharacterSlotWritable);
+
+            for (int i = 0; i < this.nametableSlots.Length; i++)
+            {
+                writer.Write(this.GetSlotMemoryId(this.nametableSlots[i]));
+            }
+
+            writer.WriteInts(this.nametableSlotOffsets);
+            writer.WriteBools(this.isNametableSlotWritable);
+
+            writer.WriteBytes(this.nametableRAM);
+            if (this.isCharacterRAM)
+            {
+                writer.WriteBytes(this.characterMemory);
+            }
+        }
+
+        public override void LoadState(ref StateReader reader)
+        {
+            base.LoadState(ref reader);
+            reader.BeginSection("BankedMapper");
+
+            var hasOwnProgramRAM = reader.ReadBool();
+            if (hasOwnProgramRAM != !ReferenceEquals(this.programRAM, this.cartridge.SRAM))
+            {
+                throw new System.IO.InvalidDataException("Save state's PRG-RAM layout doesn't match this cartridge.");
+            }
+
+            if (hasOwnProgramRAM)
+            {
+                reader.ReadBytes(this.programRAM);
+            }
+
+            this.isProgramRAMEnabled = reader.ReadBool();
+            this.isProgramRAMWritable = reader.ReadBool();
+            this.programRAMOffset = reader.ReadInt32();
+            this.isROMAt6000 = reader.ReadBool();
+            this.rom6000Offset = reader.ReadInt32();
+            reader.ReadInts(this.programOffsets);
+
+            for (int i = 0; i < this.characterSlots.Length; i++)
+            {
+                this.characterSlots[i] = this.GetSlotMemory(reader.ReadByte());
+            }
+
+            reader.ReadInts(this.characterSlotOffsets);
+            reader.ReadBools(this.isCharacterSlotWritable);
+
+            for (int i = 0; i < this.nametableSlots.Length; i++)
+            {
+                this.nametableSlots[i] = this.GetSlotMemory(reader.ReadByte());
+            }
+
+            reader.ReadInts(this.nametableSlotOffsets);
+            reader.ReadBools(this.isNametableSlotWritable);
+
+            reader.ReadBytes(this.nametableRAM);
+            if (this.isCharacterRAM)
+            {
+                reader.ReadBytes(this.characterMemory);
+            }
+        }
+
+        // CHR and nametable windows show either CHR memory (0) or nametable RAM (1).
+        private byte GetSlotMemoryId(byte[] memory)
+            => ReferenceEquals(memory, this.characterMemory) ? (byte)0
+                : ReferenceEquals(memory, this.nametableRAM) ? (byte)1
+                : throw new InvalidOperationException("A CHR or nametable window shows memory save states don't know.");
+
+        private byte[] GetSlotMemory(byte id) => id switch
+        {
+            0 => this.characterMemory,
+            1 => this.nametableRAM,
+            _ => throw new System.IO.InvalidDataException($"Save state has an unknown CHR/nametable window memory ({id})."),
+        };
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public override ushort ReadShort(int index) => (ushort)(this.ReadByte(index + 1) << 8 | this.ReadByte(index));

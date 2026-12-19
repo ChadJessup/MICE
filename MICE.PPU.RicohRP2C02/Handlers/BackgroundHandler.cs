@@ -1,4 +1,5 @@
-﻿using MICE.PPU.RicohRP2C02.Components;
+﻿using MICE.Common.SaveStates;
+using MICE.PPU.RicohRP2C02.Components;
 using System.Runtime.CompilerServices;
 
 namespace MICE.PPU.RicohRP2C02.Handlers
@@ -43,6 +44,36 @@ namespace MICE.PPU.RicohRP2C02.Handlers
             this.scrollHandler = scrollHandler;
             this.paletteHandler = paletteHandler;
             this.internalRegisters = internalRegisters;
+        }
+
+        public void SaveState(StateWriter writer)
+        {
+            writer.BeginSection("PPUBackground");
+            writer.Write(this.nameTableByte);
+            writer.Write(this.attributeBits);
+            writer.Write(this.lowTileByte);
+            writer.Write(this.highTileByte);
+            writer.Write(this.patternLow);
+            writer.Write(this.patternHigh);
+            writer.Write(this.attributeLow);
+            writer.Write(this.attributeHigh);
+            writer.Write(this.attributeLatchLow);
+            writer.Write(this.attributeLatchHigh);
+        }
+
+        public void LoadState(ref StateReader reader)
+        {
+            reader.BeginSection("PPUBackground");
+            this.nameTableByte = reader.ReadByte();
+            this.attributeBits = reader.ReadByte();
+            this.lowTileByte = reader.ReadByte();
+            this.highTileByte = reader.ReadByte();
+            this.patternLow = reader.ReadUInt16();
+            this.patternHigh = reader.ReadUInt16();
+            this.attributeLow = reader.ReadByte();
+            this.attributeHigh = reader.ReadByte();
+            this.attributeLatchLow = reader.ReadBool();
+            this.attributeLatchHigh = reader.ReadBool();
         }
 
         public int BaseNametableAddress => (this.registers.PPUCTRL.GetBit(0) ? 1 : 0) | (this.registers.PPUCTRL.GetBit(1) ? 1 : 0) << 2;

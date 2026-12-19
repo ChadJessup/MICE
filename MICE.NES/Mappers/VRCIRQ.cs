@@ -4,7 +4,7 @@ namespace MICE.Nintendo.Mappers
     // The IRQ counter Konami put in the VRC4, VRC6 and VRC7. An 8-bit counter counts up from a latch and raises an IRQ
     // when it overflows (and reloads from the latch). It is clocked either every CPU cycle (cycle mode) or about once a
     // scanline (scanline mode): a prescaler counts 341 down by 3 each CPU cycle, which works out to 113.667 cycles.
-    public sealed class VRCIRQ
+    public sealed partial class VRCIRQ
     {
         private int latch;
         private int counter;

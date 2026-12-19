@@ -13,6 +13,6 @@
         public override string ToString() => $"0x{this.Value:X} - {this.Name}";
 
         public ushort ReadInternal() => this.Value;
-        public void WriteInternal(byte value) => this.Value = value;
+        public void WriteInternal(ushort value) => this.Value = value;
     }
 }

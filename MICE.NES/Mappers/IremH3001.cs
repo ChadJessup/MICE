@@ -11,7 +11,7 @@ namespace MICE.Nintendo.Mappers
     // - $B000-$B007: the eight 1KB CHR banks.
     // The 16-bit counter counts down every CPU cycle while enabled; reaching 0 raises an IRQ and stops it.
     [Mapper(MemoryMapperIds.H3001)]
-    public class IremH3001 : BankedMapper
+    public partial class IremH3001 : BankedMapper
     {
         private bool isIRQEnabled;
         private int irqCounter;

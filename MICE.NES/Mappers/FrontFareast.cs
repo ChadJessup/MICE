@@ -18,7 +18,7 @@ namespace MICE.Nintendo.Mappers
     [Mapper(MemoryMapperIds.F4xxx)]
     [Mapper(MemoryMapperIds.F3xxx)]
     [Mapper(MemoryMapperIds.F8xxx)]
-    public class FrontFareast : BankedMapper
+    public partial class FrontFareast : BankedMapper
     {
         private readonly MemoryMapperIds id;
 

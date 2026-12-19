@@ -1,5 +1,6 @@
 ﻿using MICE.Common.Interfaces;
 using MICE.Common.Misc;
+using MICE.Common.SaveStates;
 using MICE.Components.Memory;
 using MICE.PPU.RicohRP2C02.Components;
 
@@ -262,5 +263,52 @@ namespace MICE.PPU.RicohRP2C02
         }
 
         public override ushort ReadShort(int index) => (ushort)(this.ReadByte(index + 1) << 8 | this.ReadByte(index));
+
+        /// <summary>
+        /// Writes palette RAM and the PPU bus's latches for a save state. Pattern tables and nametables belong to the
+        /// cartridge's mapper, which saves them itself.
+        /// </summary>
+        public void SaveState(StateWriter writer)
+        {
+            writer.BeginSection("PPUMemoryMap");
+
+            // The 28 distinct palette bytes ($3F10/$3F14/$3F18/$3F1C are mirrors).
+            for (int i = 0; i < 0x20; i++)
+            {
+                if ((i & 0x13) != 0x10)
+                {
+                    writer.Write(this.ReadPalette(0x3F00 | i));
+                }
+            }
+
+            writer.Write(this.ReadBuffer);
+            writer.Write(this.BusAddress);
+            writer.Write(this.OctalLatch);
+            writer.Write(this.LastReadValue);
+            writer.Write(this.IsLatchHeld);
+            writer.Write(this.lastA12);
+        }
+
+        public void LoadState(ref StateReader reader)
+        {
+            reader.BeginSection("PPUMemoryMap");
+
+            for (int i = 0; i < 0x20; i++)
+            {
+                if ((i & 0x13) != 0x10)
+                {
+                    var index = GetPaletteAddress(0x3F00 | i);
+                    var palette = this.palettes[index & 0x1F];
+                    palette.Data[index - palette.Range.Min] = reader.ReadByte();
+                }
+            }
+
+            this.ReadBuffer = reader.ReadByte();
+            this.BusAddress = reader.ReadUInt16();
+            this.OctalLatch = reader.ReadByte();
+            this.LastReadValue = reader.ReadByte();
+            this.IsLatchHeld = reader.ReadBool();
+            this.lastA12 = reader.ReadInt32();
+        }
     }
 }

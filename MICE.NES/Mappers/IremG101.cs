@@ -11,7 +11,7 @@ namespace MICE.Nintendo.Mappers
     // - $B000-$B007: the eight 1KB CHR banks.
     // Submapper 1 (Major League) has one-screen mirroring and ignores $9000.
     [Mapper(MemoryMapperIds.G101)]
-    public class IremG101 : BankedMapper
+    public partial class IremG101 : BankedMapper
     {
         private readonly bool isMajorLeague;
         private int programBank0;

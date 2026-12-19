@@ -1,3 +1,4 @@
+using MICE.Common.SaveStates;
 using System;
 
 namespace MICE.Nintendo.Components
@@ -81,6 +82,26 @@ namespace MICE.Nintendo.Components
                 this.Volume = value & 0x0F;
             }
 
+            public void SaveState(StateWriter writer)
+            {
+                writer.Write(this.Start);
+                writer.Write(this.Loop);
+                writer.Write(this.Constant);
+                writer.Write(this.Volume);
+                writer.Write(this.divider);
+                writer.Write(this.decay);
+            }
+
+            public void LoadState(ref StateReader reader)
+            {
+                this.Start = reader.ReadBool();
+                this.Loop = reader.ReadBool();
+                this.Constant = reader.ReadBool();
+                this.Volume = reader.ReadInt32();
+                this.divider = reader.ReadInt32();
+                this.decay = reader.ReadInt32();
+            }
+
             public void Clock()
             {
                 if (this.Start)
@@ -128,6 +149,36 @@ namespace MICE.Nintendo.Components
             private int sweepDivider;
 
             public Pulse(bool isPulse1) => this.isPulse1 = isPulse1;
+
+            public void SaveState(StateWriter writer)
+            {
+                this.Envelope.SaveState(writer);
+                writer.Write(this.duty);
+                writer.Write(this.sequence);
+                writer.Write(this.Period);
+                writer.Write(this.timer);
+                writer.Write(this.sweepEnabled);
+                writer.Write(this.sweepPeriod);
+                writer.Write(this.sweepNegate);
+                writer.Write(this.sweepShift);
+                writer.Write(this.sweepReload);
+                writer.Write(this.sweepDivider);
+            }
+
+            public void LoadState(ref StateReader reader)
+            {
+                this.Envelope.LoadState(ref reader);
+                this.duty = reader.ReadInt32();
+                this.sequence = reader.ReadInt32();
+                this.Period = reader.ReadInt32();
+                this.timer = reader.ReadInt32();
+                this.sweepEnabled = reader.ReadBool();
+                this.sweepPeriod = reader.ReadInt32();
+                this.sweepNegate = reader.ReadBool();
+                this.sweepShift = reader.ReadInt32();
+                this.sweepReload = reader.ReadBool();
+                this.sweepDivider = reader.ReadInt32();
+            }
 
             public void WriteControl(byte value)
             {

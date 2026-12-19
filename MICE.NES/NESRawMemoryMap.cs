@@ -1,4 +1,5 @@
 ﻿using MICE.Common.Interfaces;
+using MICE.Common.SaveStates;
 using MICE.Components.CPU;
 using MICE.Components.Memory;
 using MICE.Nintendo.Components;
@@ -253,6 +254,81 @@ namespace MICE.Nintendo
         /// Gets the external data bus: what a read sees when nothing drives it (open bus).
         /// </summary>
         public byte DataBus => this.dataBus;
+
+        /// <summary>
+        /// Writes the console's 2KB of RAM, the CPU's data buses, a pending controller strobe and the controllers' state.
+        /// </summary>
+        public void SaveState(StateWriter writer)
+        {
+            writer.BeginSection("NESMemoryMap");
+            writer.WriteBytes(this.memory);
+            writer.Write(this.dataBus);
+            writer.Write(this.internalBus);
+            writer.Write(this.pendingStrobe);
+            writer.Write(this.IsStrobePending);
+
+            SaveController(writer, this.Controller1);
+            SaveController(writer, this.Controller2);
+        }
+
+        public void LoadState(ref StateReader reader)
+        {
+            reader.BeginSection("NESMemoryMap");
+            reader.ReadBytes(this.memory);
+            this.dataBus = reader.ReadByte();
+            this.internalBus = reader.ReadByte();
+            this.pendingStrobe = reader.ReadByte();
+            this.IsStrobePending = reader.ReadBool();
+
+            LoadController(ref reader, this.Controller1);
+            LoadController(ref reader, this.Controller2);
+        }
+
+        // Controllers: 0 = none, 1 = a standard controller, 2 = another kind of input device.
+        private static void SaveController(StateWriter writer, INESInput? controller)
+        {
+            switch (controller)
+            {
+                case null:
+                    writer.Write((byte)0);
+                    break;
+                case KeyboardController2 standard:
+                    writer.Write((byte)1);
+                    standard.SaveState(writer);
+                    break;
+                default:
+                    // TODO(port): other input devices (MICE.TestApp's KeyboardController) keep their shift register out of
+                    // save states; only the buttons held are kept.
+                    writer.Write((byte)2);
+                    writer.Write((int)controller.Inputs);
+                    break;
+            }
+        }
+
+        private static void LoadController(ref StateReader reader, INESInput? controller)
+        {
+            var kind = reader.ReadByte();
+            var expected = controller switch
+            {
+                null => 0,
+                KeyboardController2 => 1,
+                _ => 2,
+            };
+
+            if (kind != expected)
+            {
+                throw new System.IO.InvalidDataException($"Save state has a different controller plugged in (kind {kind}, this machine has kind {expected}).");
+            }
+
+            if (controller is KeyboardController2 standard)
+            {
+                standard.LoadState(ref reader);
+            }
+            else if (controller != null)
+            {
+                controller.InputsChanged((NESInputs)reader.ReadInt32());
+            }
+        }
 
         private byte ReadIORegister(int index)
         {

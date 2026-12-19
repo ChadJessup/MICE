@@ -17,7 +17,7 @@ namespace MICE.Nintendo.Mappers
     // LZ93D50 boards with a battery have a 256-byte 24C02 EEPROM; it is kept in the start of the save RAM, so it is
     // saved like battery-backed PRG-RAM.
     [Mapper(MemoryMapperIds.Bandai)]
-    public class BandaiFCG : BankedMapper
+    public partial class BandaiFCG : BankedMapper
     {
         private readonly bool decodesLowRange;
         private readonly bool decodesHighRange;
@@ -132,7 +132,7 @@ namespace MICE.Nintendo.Mappers
     /// (SCL) and data (SDA) lines by writing a register; transfers are framed by START (SDA falls while SCL is high) and
     /// STOP (SDA rises while SCL is high), and every byte is followed by an acknowledge bit (0 = acknowledged).
     /// </summary>
-    public sealed class EEPROM24C02
+    public sealed partial class EEPROM24C02
     {
         private enum State
         {

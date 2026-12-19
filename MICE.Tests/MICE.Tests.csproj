@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    MICE's tests: a plain console program with no test framework (no packages to add). Each test is a method that throws on
+    failure; the program prints one line per test as it finishes and exits with 1 if any failed.
+    How to run it (filters, ROM folder) is in Program.cs.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Optimize>true</Optimize>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\MICE.Common\MICE.Common.csproj" />
+    <ProjectReference Include="..\MICE.NES\MICE.Nintendo.csproj" />
+  </ItemGroup>
+
+</Project>

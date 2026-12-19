@@ -27,7 +27,7 @@ namespace MICE.Nintendo.Mappers
     // row (which only the fetches at the end of a line and the start of the next one do). When the PPU stops reading for
     // a few CPU cycles, or the CPU fetches the NMI vector, it leaves the "in frame" state.
     [Mapper(MemoryMapperIds.MMC5)]
-    public class MMC5 : BankedMapper
+    public partial class MMC5 : BankedMapper
     {
         private readonly MMC5Audio audio = new MMC5Audio();
         private readonly byte[] exRAM = new byte[0x400];
@@ -652,7 +652,7 @@ namespace MICE.Nintendo.Mappers
     /// - $5011: PCM sample in write mode ($00 is ignored).
     /// - $5015: bits 0-1 enable the pulses; reading gives their length counter status.
     /// </summary>
-    public sealed class MMC5Audio : IExpansionAudio
+    public sealed partial class MMC5Audio : IExpansionAudio
     {
         private const int CyclesPer240Hz = 7457;
 
@@ -689,7 +689,7 @@ namespace MICE.Nintendo.Mappers
             return table;
         }
 
-        private sealed class Pulse
+        private sealed partial class Pulse
         {
             public bool IsEnabled;
             public int LengthCounter;

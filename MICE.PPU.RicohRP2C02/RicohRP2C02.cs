@@ -1,5 +1,6 @@
 ﻿using MICE.Common.Helpers;
 using MICE.Common.Interfaces;
+using MICE.Common.SaveStates;
 using MICE.PPU.RicohRP2C02.Components;
 using MICE.PPU.RicohRP2C02.Handlers;
 using System;
@@ -1050,6 +1051,154 @@ namespace MICE.PPU.RicohRP2C02
 
         public void PowerOff()
         {
+        }
+
+        /// <summary>
+        /// Writes the PPU's state for a save state: registers, v/t/x/w, scanline and dot, delayed register effects, the
+        /// background and sprite pipelines, OAM, palette RAM and the picture drawn so far. Pattern tables and nametables
+        /// are the cartridge's (the mapper saves them).
+        /// </summary>
+        /// <param name="writer">Where to write.</param>
+        /// <param name="lastFrame">The last finished frame the console shows; while the PPU is outside the visible lines
+        /// it usually matches the picture being drawn, which is then stored only once.</param>
+        public void SaveState(StateWriter writer, ReadOnlySpan<byte> lastFrame)
+        {
+            writer.BeginSection("RP2C02");
+
+            var registers = this.Registers;
+            writer.Write(registers.PPUCTRL.ReadInternal());
+            writer.Write(registers.PPUMASK.ReadInternal());
+            writer.Write(registers.PPUSTATUS.ReadInternal());
+            writer.Write(registers.OAMADDR.ReadInternal());
+            writer.Write(registers.OAMDATA.ReadInternal());
+            writer.Write(registers.PPUSCROLL.ReadInternal());
+            writer.Write(registers.PPUADDR.ReadInternal());
+            writer.Write(registers.PPUDATA.ReadInternal());
+            writer.Write(registers.OAMDMA.ReadInternal());
+
+            writer.Write(this.InternalRegisters.v);
+            writer.Write(this.InternalRegisters.t);
+            writer.Write(this.InternalRegisters.x);
+            writer.Write(this.InternalRegisters.w);
+            writer.Write(this.ScrollHandler.FineXScroll);
+
+            writer.Write(this.registerLatch);
+            writer.WriteLongs(this.latchBitRefreshFrame);
+
+            writer.Write(this.ScanLine);
+            writer.Write(this.Cycle);
+            writer.Write(this.FrameNumber);
+            writer.Write(this.dotCount);
+
+            writer.Write(this.preventVBlank);
+            writer.Write(this.skipDot);
+            writer.Write(this.renderingEnabled);
+            writer.Write(this.pendingRenderingEnabled);
+            writer.Write(this.maskApplyDot);
+            writer.Write(this.isPPUDATAIncrementPending);
+            writer.Write(this.nextEventDot);
+            writer.Write(this.pendingWriteLatchDot);
+            writer.Write(this.pendingWriteDot);
+            writer.Write(this.pendingWriteAddress);
+            writer.Write(this.pendingWriteValue);
+            writer.Write(this.wasRenderingEnabled);
+            writer.Write(this.wasRenderingEnabledTwoDotsAgo);
+            writer.Write(this.pendingVRAMAddress);
+            writer.Write(this.vramAddressApplyDot);
+            writer.Write(this.pendingReadLatchDot);
+            writer.Write(this.pendingReadDot);
+            writer.Write(this.pendingReadAddress);
+            writer.Write(this.lastPPUDATAReadDot);
+            writer.Write(this.wasPPUDATAReadIgnored);
+            writer.Write(this.lastPPUDATAReadWasPalette);
+            writer.WriteBools(this.corruptOAMRows);
+
+            writer.WriteBytes(this.PrimaryOAM.Data);
+            writer.WriteBytes(this.SecondaryOAM.Data);
+
+            this.rawMemoryMap.SaveState(writer);
+            this.BackgroundHandler.SaveState(writer);
+            this.SpriteHandler.SaveState(writer);
+
+            var isSameAsLastFrame = this.ScreenData.AsSpan().SequenceEqual(lastFrame);
+            writer.Write(isSameAsLastFrame);
+            if (!isSameAsLastFrame)
+            {
+                writer.WriteBytes(this.ScreenData);
+            }
+        }
+
+        /// <summary>
+        /// Restores the state written by <see cref="SaveState"/>. The PPU must be powered on (its register handlers set).
+        /// </summary>
+        public void LoadState(ref StateReader reader, ReadOnlySpan<byte> lastFrame)
+        {
+            reader.BeginSection("RP2C02");
+
+            // Raw register values only: writing through the registers would run their side effects.
+            var registers = this.Registers;
+            registers.PPUCTRL.WriteInternal(reader.ReadByte());
+            registers.PPUMASK.WriteInternal(reader.ReadByte());
+            registers.PPUSTATUS.WriteInternal(reader.ReadByte());
+            registers.OAMADDR.WriteInternal(reader.ReadByte());
+            registers.OAMDATA.WriteInternal(reader.ReadByte());
+            registers.PPUSCROLL.WriteInternal(reader.ReadUInt16());
+            registers.PPUADDR.WriteInternal(reader.ReadByte());
+            registers.PPUDATA.WriteInternal(reader.ReadByte());
+            registers.OAMDMA.WriteInternal(reader.ReadByte());
+
+            this.InternalRegisters.v = reader.ReadUInt16();
+            this.InternalRegisters.t = reader.ReadUInt16();
+            this.InternalRegisters.x = reader.ReadByte();
+            this.InternalRegisters.w = reader.ReadBool();
+            this.ScrollHandler.FineXScroll = reader.ReadInt32();
+
+            this.registerLatch = reader.ReadByte();
+            reader.ReadLongs(this.latchBitRefreshFrame);
+
+            this.ScanLine = reader.ReadInt32();
+            this.Cycle = reader.ReadInt32();
+            this.FrameNumber = reader.ReadInt64();
+            this.dotCount = reader.ReadInt64();
+
+            this.preventVBlank = reader.ReadBool();
+            this.skipDot = reader.ReadBool();
+            this.renderingEnabled = reader.ReadBool();
+            this.pendingRenderingEnabled = reader.ReadBool();
+            this.maskApplyDot = reader.ReadInt64();
+            this.isPPUDATAIncrementPending = reader.ReadBool();
+            this.nextEventDot = reader.ReadInt64();
+            this.pendingWriteLatchDot = reader.ReadInt64();
+            this.pendingWriteDot = reader.ReadInt64();
+            this.pendingWriteAddress = reader.ReadInt32();
+            this.pendingWriteValue = reader.ReadByte();
+            this.wasRenderingEnabled = reader.ReadBool();
+            this.wasRenderingEnabledTwoDotsAgo = reader.ReadBool();
+            this.pendingVRAMAddress = reader.ReadUInt16();
+            this.vramAddressApplyDot = reader.ReadInt64();
+            this.pendingReadLatchDot = reader.ReadInt64();
+            this.pendingReadDot = reader.ReadInt64();
+            this.pendingReadAddress = reader.ReadInt32();
+            this.lastPPUDATAReadDot = reader.ReadInt64();
+            this.wasPPUDATAReadIgnored = reader.ReadBool();
+            this.lastPPUDATAReadWasPalette = reader.ReadBool();
+            reader.ReadBools(this.corruptOAMRows);
+
+            reader.ReadBytes(this.PrimaryOAM.Data);
+            reader.ReadBytes(this.SecondaryOAM.Data);
+
+            this.rawMemoryMap.LoadState(ref reader);
+            this.BackgroundHandler.LoadState(ref reader);
+            this.SpriteHandler.LoadState(ref reader);
+
+            if (reader.ReadBool())
+            {
+                lastFrame.CopyTo(this.ScreenData);
+            }
+            else
+            {
+                reader.ReadBytes(this.ScreenData);
+            }
         }
     }
 }

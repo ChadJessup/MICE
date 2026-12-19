@@ -11,7 +11,7 @@ namespace MICE.Nintendo.Mappers
     // - $F800: 16KB PRG bank at $8000. $C000 is fixed to the last bank.
     // The 16-bit counter counts down every CPU cycle while enabled; going from $0000 to $FFFF raises an IRQ and stops it.
     [Mapper(MemoryMapperIds.SunSoft3)]
-    public class Sunsoft3 : BankedMapper
+    public partial class Sunsoft3 : BankedMapper
     {
         private bool isIRQEnabled;
         private bool isLowByteNext;

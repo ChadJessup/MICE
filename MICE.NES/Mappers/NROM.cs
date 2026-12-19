@@ -1,4 +1,5 @@
 ﻿using MICE.Common.Interfaces;
+using MICE.Common.SaveStates;
 using MICE.Nintendo.Loaders;
 using MICE.PPU.RicohRP2C02.Components;
 using System;
@@ -216,6 +217,46 @@ namespace MICE.Nintendo.Mappers
             }
 
             // $8000-$FFFF is PRG-ROM: NROM ignores writes there, mappers that switch banks override this.
+        }
+
+        /// <summary>
+        /// Writes the selected banks (CNROM, UNROM and GNROM switch them), CHR-RAM and the nametables' RAM.
+        /// </summary>
+        public override void SaveState(StateWriter writer)
+        {
+            base.SaveState(writer);
+            writer.Write(IndexOfBank(this.cartridge.ProgramROMBanks, this.programROMFirstBank));
+            writer.Write(IndexOfBank(this.cartridge.ProgramROMBanks, this.programROMLastBank));
+            writer.Write(IndexOfBank(this.cartridge.CharacterRomBanks, this.characterBank));
+
+            if (this.isCharacterRAM)
+            {
+                writer.WriteBytes(this.characterBank);
+            }
+
+            // Mirrored nametables share one segment, so the same 1KB is simply written (and read back) twice.
+            for (int i = 0; i < 4; i++)
+            {
+                writer.WriteBytes(this.GetNametable(i << 10).Data.AsSpan(0, 0x400));
+            }
+        }
+
+        public override void LoadState(ref StateReader reader)
+        {
+            base.LoadState(ref reader);
+            this.programROMFirstBank = BankAt(this.cartridge.ProgramROMBanks, reader.ReadInt32());
+            this.programROMLastBank = BankAt(this.cartridge.ProgramROMBanks, reader.ReadInt32());
+            this.characterBank = BankAt(this.cartridge.CharacterRomBanks, reader.ReadInt32());
+
+            if (this.isCharacterRAM)
+            {
+                reader.ReadBytes(this.characterBank);
+            }
+
+            for (int i = 0; i < 4; i++)
+            {
+                reader.ReadBytes(this.GetNametable(i << 10).Data.AsSpan(0, 0x400));
+            }
         }
 
         public override void CopyBytes(ushort startAddress, Span<byte> destination, int destinationIndex, int length) => throw new NotImplementedException();

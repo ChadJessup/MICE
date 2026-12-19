@@ -15,7 +15,7 @@ namespace MICE.Nintendo.Mappers
     //   A, 3 = one-screen B).
     // The counter counts down every CPU cycle while enabled, only in its low bits (by the width); reaching 0 raises an IRQ.
     [Mapper(MemoryMapperIds.SS8806)]
-    public class JalecoSS88006 : BankedMapper
+    public partial class JalecoSS88006 : BankedMapper
     {
         private static readonly int[] CounterMasks = { 0xFFFF, 0x0FFF, 0x00FF, 0x000F };
 

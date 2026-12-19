@@ -15,7 +15,7 @@ namespace MICE.Nintendo.Mappers
     // The 16-bit counter counts down every CPU cycle while enabled; going from $0000 to $FFFF raises an IRQ if enabled.
     // The 5B adds a YM2149-style sound chip: $C000-$DFFF selects its register, $E000-$FFFF writes it (see Sunsoft5BAudio).
     [Mapper(MemoryMapperIds.SunSoft5FME7)]
-    public class SunsoftFME7 : BankedMapper
+    public partial class SunsoftFME7 : BankedMapper
     {
         private readonly Sunsoft5BAudio audio = new Sunsoft5BAudio();
 
@@ -126,7 +126,7 @@ namespace MICE.Nintendo.Mappers
     /// - $B/$C: envelope period (16 bits). $D: envelope shape (continue, attack, alternate, hold); writing restarts it.
     /// Volumes are logarithmic: 3dB for each step of the 4-bit volume (1.5dB per step of the 5-bit envelope).
     /// </summary>
-    public sealed class Sunsoft5BAudio : IExpansionAudio
+    public sealed partial class Sunsoft5BAudio : IExpansionAudio
     {
         /// <summary>
         /// One channel at full volume relative to the APU mix (about as loud as a full-volume APU square).

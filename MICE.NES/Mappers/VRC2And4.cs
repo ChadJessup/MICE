@@ -22,7 +22,7 @@ namespace MICE.Nintendo.Mappers
     [Mapper(MemoryMapperIds.VRC2a)]
     [Mapper(MemoryMapperIds.VRC2a2)]
     [Mapper(MemoryMapperIds.VRC4b)]
-    public class VRC2And4 : BankedMapper
+    public partial class VRC2And4 : BankedMapper
     {
         private readonly bool isVRC2;
         private readonly bool isCharacter2KUnits;

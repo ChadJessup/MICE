@@ -15,7 +15,7 @@ namespace MICE.Nintendo.Mappers
     // $1000-$1C00. PRG: R6, R7, RF at $8000, $A000, $C000 (layout 1: RF, R6, R7); $E000 is fixed to the last bank.
     // The counter clock and the IRQ delay follow Mesen's RAMBO-1 (which fixes Hard Drivin').
     [Mapper(MemoryMapperIds.RAMBO1)]
-    public class RAMBO1 : BankedMapper
+    public partial class RAMBO1 : BankedMapper
     {
         private const int A12LowDotsToClock = 10;
 

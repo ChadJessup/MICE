@@ -1,4 +1,5 @@
 ﻿using MICE.Common.Interfaces;
+using MICE.Common.SaveStates;
 using MICE.Nintendo.Loaders;
 using System;
 using System.Buffers;
@@ -143,6 +144,34 @@ namespace MICE.Nintendo.Mappers
             };
 
             return 0x2000 + (table * 0x400) + (index & 0x3FF);
+        }
+
+        /// <summary>
+        /// Writes CHR-RAM and the RAM this mapper keeps in its own address space: the nametables ($2000-$2FFF) and
+        /// $4000-$7FFF (its copy of PRG-RAM).
+        /// </summary>
+        public override void SaveState(StateWriter writer)
+        {
+            base.SaveState(writer);
+            if (this.isCharacterRAM)
+            {
+                writer.WriteBytes(this.characterBank);
+            }
+
+            writer.WriteBytes(this.memory.AsSpan(0x2000, 0x1000));
+            writer.WriteBytes(this.memory.AsSpan(0x4000, 0x4000));
+        }
+
+        public override void LoadState(ref StateReader reader)
+        {
+            base.LoadState(ref reader);
+            if (this.isCharacterRAM)
+            {
+                reader.ReadBytes(this.characterBank);
+            }
+
+            reader.ReadBytes(this.memory.AsSpan(0x2000, 0x1000));
+            reader.ReadBytes(this.memory.AsSpan(0x4000, 0x4000));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

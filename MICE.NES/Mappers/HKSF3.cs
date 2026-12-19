@@ -9,7 +9,7 @@ namespace MICE.Nintendo.Mappers
     // - $7002: IRQ disable (and acknowledge). $7003: IRQ enable.
     // The IRQ counts scanlines through PPU A12 rises like an MMC3 with its latch fixed at 7: an IRQ every 8 scanlines.
     [Mapper(MemoryMapperIds.HKSF3)]
-    public class HKSF3 : BankedMapper
+    public partial class HKSF3 : BankedMapper
     {
         /// <summary>
         /// About 3 CPU cycles of A12 low (in PPU dots) before a rise counts, as on the MMC3.

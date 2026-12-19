@@ -1,9 +1,11 @@
+using MICE.Common.SaveStates;
 using MICE.Components;
 using MICE.CPU.MOS6502;
 using MICE.Nintendo.Components;
 using MICE.Nintendo.Loaders;
 using MICE.PPU.RicohRP2C02;
 using System;
+using System.IO;
 using Range = MICE.Common.Misc.Range;
 
 namespace MICE.Nintendo.Hosting
@@ -145,6 +147,120 @@ namespace MICE.Nintendo.Hosting
             {
                 this.NES.StepFrame();
             }
+        }
+
+        /// <summary>
+        /// The save state format version. Bump it whenever what any component saves changes: older states are refused.
+        /// </summary>
+        public const int SaveStateVersion = 1;
+
+        // "MICENES" and a zero byte, little-endian.
+        private const ulong SaveStateMagic = 0x0053454E4543494DUL;
+
+        private readonly StateWriter stateWriter = new StateWriter();
+
+        /// <summary>
+        /// Saves the whole machine (CPU, PPU, APU, RAM, controllers and cartridge) to a byte array.
+        /// <see cref="LoadState"/> puts it back, and emulation then carries on exactly as it would have from here.
+        /// Call it between frames (or other steps), never from inside one.
+        /// </summary>
+        /// <remarks>
+        /// The state is binary and versioned (<see cref="SaveStateVersion"/>), and tied to the ROM: it holds the ROM's
+        /// CRC-32 and mapper, and is refused by a machine with another ROM loaded. Battery-backed RAM inside it is the
+        /// RAM at the time of saving; loading doesn't touch the .sav file (the NES writes it again as usual).
+        /// </remarks>
+        public byte[] SaveState()
+        {
+            if (!this.IsPoweredOn || this.Cartridge == null)
+            {
+                throw new InvalidOperationException("Power the machine on with a ROM loaded before saving its state.");
+            }
+
+            var writer = this.stateWriter;
+            writer.Reset();
+
+            writer.Write(SaveStateMagic);
+            writer.Write(SaveStateVersion);
+            this.WriteRomIdentity(writer);
+
+            this.NES.SaveState(writer);
+            return writer.ToArray();
+        }
+
+        /// <summary>
+        /// Restores a state made by <see cref="SaveState"/> from a machine with the same ROM. A machine that isn't powered
+        /// on yet is powered on first, so a freshly created machine with the ROM loaded can take a state straight away.
+        /// </summary>
+        /// <exception cref="InvalidDataException">The state isn't a MICE NES state, is from another format version or
+        /// another ROM (the machine is left untouched), or is corrupt (the machine may be left part loaded: reset it or
+        /// load another state).</exception>
+        public void LoadState(ReadOnlySpan<byte> state)
+        {
+            if (this.Cartridge == null)
+            {
+                throw new InvalidOperationException("Load the ROM the state was saved from before loading the state.");
+            }
+
+            var reader = new StateReader(state);
+            if (state.Length < 12 || reader.ReadUInt64() != SaveStateMagic)
+            {
+                throw new InvalidDataException("Not a MICE NES save state.");
+            }
+
+            var version = reader.ReadInt32();
+            if (version != SaveStateVersion)
+            {
+                throw new InvalidDataException($"Save state is format version {version}; this build reads version {SaveStateVersion}.");
+            }
+
+            this.CheckRomIdentity(ref reader);
+
+            if (!this.IsPoweredOn)
+            {
+                this.PowerOn();
+            }
+
+            this.NES.LoadState(ref reader);
+            if (!reader.IsAtEnd)
+            {
+                throw new InvalidDataException($"Save state has {state.Length - reader.Position} bytes left over after loading.");
+            }
+        }
+
+        private void WriteRomIdentity(StateWriter writer)
+        {
+            var cartridge = this.Cartridge!;
+            writer.Write(cartridge.Crc32 ?? string.Empty);
+            writer.Write((int)cartridge.MapperId);
+            writer.Write(cartridge.Submapper);
+            writer.Write(GetProgramROMSize(cartridge));
+        }
+
+        private void CheckRomIdentity(ref StateReader reader)
+        {
+            var cartridge = this.Cartridge!;
+            var crc = reader.ReadString();
+            var mapperId = reader.ReadInt32();
+            var submapper = reader.ReadInt32();
+            var programROMSize = reader.ReadInt32();
+
+            if (crc != (cartridge.Crc32 ?? string.Empty) || mapperId != (int)cartridge.MapperId
+                || submapper != cartridge.Submapper || programROMSize != GetProgramROMSize(cartridge))
+            {
+                throw new InvalidDataException(
+                    $"Save state is from another ROM (CRC-32 {crc}, mapper {mapperId}); this machine has CRC-32 {cartridge.Crc32}, mapper {(int)cartridge.MapperId}.");
+            }
+        }
+
+        private static int GetProgramROMSize(NESCartridge cartridge)
+        {
+            var size = 0;
+            foreach (var bank in cartridge.ProgramROMBanks)
+            {
+                size += bank.Length;
+            }
+
+            return size;
         }
 
         /// <summary>

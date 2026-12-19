@@ -10,7 +10,7 @@ namespace MICE.Nintendo.Mappers
     //   come from CHR-ROM (the two banks above, arranged by the mirroring) instead of nametable RAM.
     // - $F000: bits 0-3 16KB PRG bank at $8000, bit 4 enables PRG-RAM. $C000 is fixed to the last bank.
     [Mapper(MemoryMapperIds.SunSoft4)]
-    public class Sunsoft4 : BankedMapper
+    public partial class Sunsoft4 : BankedMapper
     {
         private readonly int[] nametableBanks = { 0x80, 0x80 };
         private int mirroring;

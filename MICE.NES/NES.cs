@@ -1,4 +1,5 @@
 using MICE.Common.Interfaces;
+using MICE.Common.SaveStates;
 using MICE.Components.Memory;
 using MICE.CPU.MOS6502;
 using MICE.Nintendo.Components;
@@ -469,6 +470,70 @@ namespace MICE.Nintendo
         }
 
         private long frameStartClock;
+
+        /// <summary>
+        /// Writes the whole console's state: the NES's own interrupt and DMA bookkeeping and last frame, then the CPU, RAM
+        /// and controllers, the PPU, the APU and the cartridge. Call it between steps (<see cref="Step"/> or
+        /// <see cref="StepFrame"/>), with the NES powered on.
+        /// </summary>
+        public void SaveState(StateWriter writer)
+        {
+            writer.BeginSection("NES");
+            writer.Write(this.CurrentFrame);
+            writer.Write(this.frameStartClock);
+            writer.WriteBytes(this.Screen);
+
+            writer.Write(this.isNMIPending);
+            writer.Write(this.previousNMILine);
+            writer.Write(this.apuIRQLine);
+            writer.Write(this.isInDMA);
+            writer.Write(this.isOAMDMAPending);
+            writer.Write(this.oamDMAPage);
+            writer.Write(this.isDMCScheduled);
+            writer.Write(this.dmcEarliestHalt);
+            writer.Write(this.dmcHaltsOnGet);
+            writer.Write(this.dmaCPUAddress);
+            writer.Write(this.dmaPreviousInternalAddress);
+
+            this.CPU.SaveState(writer);
+            this.rawMemoryMap.SaveState(writer);
+            this.PPU.SaveState(writer, this.Screen);
+            this.APU.SaveState(writer);
+            this.GetSaveStateMapper().SaveState(writer);
+        }
+
+        /// <summary>
+        /// Restores the state written by <see cref="SaveState"/>, for the same cartridge. The NES must be powered on.
+        /// </summary>
+        public void LoadState(ref StateReader reader)
+        {
+            reader.BeginSection("NES");
+            this.CurrentFrame = reader.ReadInt64();
+            this.frameStartClock = reader.ReadInt64();
+            reader.ReadBytes(this.Screen);
+
+            this.isNMIPending = reader.ReadBool();
+            this.previousNMILine = reader.ReadBool();
+            this.apuIRQLine = reader.ReadBool();
+            this.isInDMA = reader.ReadBool();
+            this.isOAMDMAPending = reader.ReadBool();
+            this.oamDMAPage = reader.ReadByte();
+            this.isDMCScheduled = reader.ReadBool();
+            this.dmcEarliestHalt = reader.ReadInt64();
+            this.dmcHaltsOnGet = reader.ReadBool();
+            this.dmaCPUAddress = reader.ReadUInt16();
+            this.dmaPreviousInternalAddress = reader.ReadInt32();
+
+            this.CPU.LoadState(ref reader);
+            this.rawMemoryMap.LoadState(ref reader);
+            this.PPU.LoadState(ref reader, this.Screen);
+            this.APU.LoadState(ref reader);
+            this.GetSaveStateMapper().LoadState(ref reader);
+        }
+
+        private MICE.Nintendo.Mappers.BaseMapper GetSaveStateMapper()
+            => this.Cartridge?.Mapper as MICE.Nintendo.Mappers.BaseMapper
+                ?? throw new InvalidOperationException("Save states need a cartridge whose mapper derives from BaseMapper.");
 
         public void PowerOff()
         {

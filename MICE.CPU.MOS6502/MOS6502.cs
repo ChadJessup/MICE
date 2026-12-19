@@ -1,5 +1,6 @@
 using MICE.Common;
 using MICE.Common.Interfaces;
+using MICE.Common.SaveStates;
 using Serilog;
 using System;
 using System.Collections.Generic;
@@ -560,6 +561,64 @@ namespace MICE.CPU.MOS6502
             var high = this.StackPopByte();
 
             return (ushort)(high << 8 | low);
+        }
+
+        /// <summary>
+        /// Writes the CPU's state for a save state. States are taken between instructions, so nothing of an instruction
+        /// in flight is kept: the decoded operand address and <see cref="AddressingMode"/>'s scratch values are always
+        /// set by the next instruction's decode before anything reads them.
+        /// </summary>
+        public void SaveState(StateWriter writer)
+        {
+            writer.BeginSection("MOS6502");
+
+            writer.Write(this.Registers.A.ReadInternal());
+            writer.Write(this.Registers.X.ReadInternal());
+            writer.Write(this.Registers.Y.ReadInternal());
+            writer.Write(this.Registers.SP.ReadInternal());
+            writer.Write(this.Registers.PC.ReadInternal());
+            writer.Write(this.Registers.P.ReadInternal());
+
+            writer.Write(this.CurrentCycle);
+            writer.Write(this.StartCycle);
+            writer.Write(this.EndCycle);
+            writer.Write(this.LastPC);
+            writer.Write(this.IsJammed);
+            writer.Write(this.PreviousRunIrq);
+            writer.Write(this.CurrentRunIrq);
+            writer.Write(this.PreviousIRQ);
+            writer.Write(this.CurrentIRQ);
+            writer.Write(this.IsDMARequested);
+            writer.Write(this.DMACount);
+        }
+
+        /// <summary>
+        /// Restores the state written by <see cref="SaveState"/>. The CPU must be powered on (its cycle callbacks set).
+        /// </summary>
+        public void LoadState(ref StateReader reader)
+        {
+            reader.BeginSection("MOS6502");
+
+            this.Registers.A.WriteInternal(reader.ReadByte());
+            this.Registers.X.WriteInternal(reader.ReadByte());
+            this.Registers.Y.WriteInternal(reader.ReadByte());
+            this.Registers.SP.WriteInternal(reader.ReadByte());
+            this.Registers.PC.Write(reader.ReadUInt16());
+            this.Registers.P.WriteInternal(reader.ReadByte());
+
+            this.CurrentCycle = reader.ReadInt64();
+            this.StartCycle = reader.ReadInt64();
+            this.EndCycle = reader.ReadInt64();
+            this.LastPC = reader.ReadUInt16();
+            this.IsJammed = reader.ReadBool();
+            this.PreviousRunIrq = reader.ReadBool();
+            this.CurrentRunIrq = reader.ReadBool();
+            this.PreviousIRQ = reader.ReadBool();
+            this.CurrentIRQ = reader.ReadBool();
+            this.IsDMARequested = reader.ReadBool();
+            this.DMACount = reader.ReadInt64();
+
+            // CurrentOpcode is left as it is: only the debug trace reads it between instructions, and the next fetch sets it.
         }
     }
 }

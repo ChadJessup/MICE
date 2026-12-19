@@ -18,6 +18,19 @@ namespace MICE.Nintendo.Mappers
 
         public override bool UsesExpansionArea => true;
 
+        // The CHR offsets this register changes are saved by MMC3.
+        public override void SaveState(MICE.Common.SaveStates.StateWriter writer)
+        {
+            base.SaveState(writer);
+            writer.Write(this.highCharacterBits);
+        }
+
+        public override void LoadState(ref MICE.Common.SaveStates.StateReader reader)
+        {
+            base.LoadState(ref reader);
+            this.highCharacterBits = reader.ReadInt32();
+        }
+
         public override byte ReadByte(int address)
             => address >= 0x4020 && address < 0x6000 ? this.ReadOpenBus() : base.ReadByte(address);
 

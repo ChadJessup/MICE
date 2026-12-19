@@ -1,4 +1,5 @@
-﻿using MICE.PPU.RicohRP2C02.Components;
+﻿using MICE.Common.SaveStates;
+using MICE.PPU.RicohRP2C02.Components;
 using System.Runtime.CompilerServices;
 
 namespace MICE.PPU.RicohRP2C02.Handlers
@@ -56,6 +57,70 @@ namespace MICE.PPU.RicohRP2C02.Handlers
         private bool isShiftPending;
         private long pixelClock;
         private readonly long[] slotIdleSince = new long[Constants.MaxSpritesOnLine];
+
+        public void SaveState(StateWriter writer)
+        {
+            writer.BeginSection("PPUSprites");
+            writer.Write(this.oamAddressHigh);
+            writer.Write(this.oamAddressLow);
+            writer.Write(this.oam2Address);
+            writer.Write(this.isOAM2Overflowed);
+            writer.Write(this.fetchY);
+            writer.Write(this.fetchTile);
+            writer.Write(this.fetchAttributes);
+            writer.Write(this.fetchPatternLow);
+            writer.Write(this.fetchPatternAddress);
+            writer.Write(this.fetchIsInRange);
+            writer.Write(this.oamCopyBuffer);
+            writer.Write(this.isSpriteInRange);
+            writer.Write(this.isOAMCopyDone);
+            writer.Write(this.wasSpriteZeroAdded);
+            writer.Write(this.overflowBugCounter);
+            writer.Write(this.isSpriteZeroInSlot0);
+
+            writer.WriteBytes(this.slotPatternLow);
+            writer.WriteBytes(this.slotPatternHigh);
+            writer.WriteBytes(this.slotAttributes);
+            writer.WriteBytes(this.slotCounter);
+            writer.WriteBools(this.slotCounting);
+
+            writer.Write(this.busySlots);
+            writer.Write(this.isShiftPending);
+            writer.Write(this.pixelClock);
+            writer.WriteLongs(this.slotIdleSince);
+        }
+
+        public void LoadState(ref StateReader reader)
+        {
+            reader.BeginSection("PPUSprites");
+            this.oamAddressHigh = reader.ReadInt32();
+            this.oamAddressLow = reader.ReadInt32();
+            this.oam2Address = reader.ReadInt32();
+            this.isOAM2Overflowed = reader.ReadBool();
+            this.fetchY = reader.ReadByte();
+            this.fetchTile = reader.ReadByte();
+            this.fetchAttributes = reader.ReadByte();
+            this.fetchPatternLow = reader.ReadByte();
+            this.fetchPatternAddress = reader.ReadInt32();
+            this.fetchIsInRange = reader.ReadBool();
+            this.oamCopyBuffer = reader.ReadByte();
+            this.isSpriteInRange = reader.ReadBool();
+            this.isOAMCopyDone = reader.ReadBool();
+            this.wasSpriteZeroAdded = reader.ReadBool();
+            this.overflowBugCounter = reader.ReadInt32();
+            this.isSpriteZeroInSlot0 = reader.ReadBool();
+
+            reader.ReadBytes(this.slotPatternLow);
+            reader.ReadBytes(this.slotPatternHigh);
+            reader.ReadBytes(this.slotAttributes);
+            reader.ReadBytes(this.slotCounter);
+            reader.ReadBools(this.slotCounting);
+
+            this.busySlots = reader.ReadInt32();
+            this.isShiftPending = reader.ReadBool();
+            this.pixelClock = reader.ReadInt64();
+            reader.ReadLongs(this.slotIdleSince);
+        }
 
         public SpriteHandler(
             IPPUMemoryMap ppuMemoryMap,

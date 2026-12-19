@@ -1,4 +1,5 @@
-﻿using MICE.Components.Memory;
+﻿using MICE.Common.SaveStates;
+using MICE.Components.Memory;
 using MICE.Nintendo.Interfaces;
 using System;
 using Range = MICE.Common.Misc.Range;
@@ -63,6 +64,27 @@ namespace MICE.Nintendo.Components
             {
                 this.readCount = 0;
             }
+        }
+
+        /// <summary>
+        /// Writes the controller's state for a save state: the buttons held and the shift register's position.
+        /// </summary>
+        public void SaveState(StateWriter writer)
+        {
+            writer.BeginSection("Controller");
+            writer.Write((int)this.Inputs);
+            writer.Write(this.readCount);
+            writer.Write(this.IsReadingInputs);
+            writer.Write(this.IsStrobing);
+        }
+
+        public void LoadState(ref StateReader reader)
+        {
+            reader.BeginSection("Controller");
+            this.Inputs = (NESInputs)reader.ReadInt32();
+            this.readCount = reader.ReadInt32();
+            this.IsReadingInputs = reader.ReadBool();
+            this.IsStrobing = reader.ReadBool();
         }
 
         public override byte[] GetBytes() => throw new NotImplementedException();

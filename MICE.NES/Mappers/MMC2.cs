@@ -13,7 +13,7 @@ namespace MICE.Nintendo.Mappers
     // flips on $1FD8-$1FDF and $1FE8-$1FEF on both. MMC4 boards also have 8KB of PRG-RAM.
     [Mapper(MemoryMapperIds.MMC2)]
     [Mapper(MemoryMapperIds.MMC4)]
-    public class MMC2 : BankedMapper
+    public partial class MMC2 : BankedMapper
     {
         private readonly bool isMMC4;
 

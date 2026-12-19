@@ -1,4 +1,5 @@
 using MICE.Common.Interfaces;
+using MICE.Common.SaveStates;
 using MICE.Nintendo.Loaders;
 using System;
 using System.Linq;
@@ -152,6 +153,58 @@ namespace MICE.Nintendo.Mappers
             for (int i = 0; i < length; i++)
             {
                 destination[destinationIndex + i] = this.ReadByte(startAddress + i);
+            }
+        }
+
+        /// <summary>
+        /// Writes MMC3's bank registers and the offsets they give, mirroring, PRG-RAM protection, the scanline counter,
+        /// nametable RAM and CHR-RAM.
+        /// </summary>
+        public override void SaveState(StateWriter writer)
+        {
+            base.SaveState(writer);
+            writer.Write(this.isHorizontalMirroring);
+            writer.Write(this.isProgramRAMEnabled);
+            writer.Write(this.isProgramRAMWriteProtected);
+            writer.WriteInts(this.bankRegisters);
+            writer.Write(this.bankSelect);
+            writer.WriteInts(this.programOffsets);
+            writer.WriteInts(this.characterOffsets);
+
+            writer.Write(this.irqLatch);
+            writer.Write(this.irqCounter);
+            writer.Write(this.isIRQReloadPending);
+            writer.Write(this.isIRQEnabled);
+            writer.Write(this.a12LowSinceDot);
+
+            writer.WriteBytes(this.nametableRAM);
+            if (this.isCharacterRAM)
+            {
+                writer.WriteBytes(this.characterMemory);
+            }
+        }
+
+        public override void LoadState(ref StateReader reader)
+        {
+            base.LoadState(ref reader);
+            this.isHorizontalMirroring = reader.ReadBool();
+            this.isProgramRAMEnabled = reader.ReadBool();
+            this.isProgramRAMWriteProtected = reader.ReadBool();
+            reader.ReadInts(this.bankRegisters);
+            this.bankSelect = reader.ReadInt32();
+            reader.ReadInts(this.programOffsets);
+            reader.ReadInts(this.characterOffsets);
+
+            this.irqLatch = reader.ReadByte();
+            this.irqCounter = reader.ReadByte();
+            this.isIRQReloadPending = reader.ReadBool();
+            this.isIRQEnabled = reader.ReadBool();
+            this.a12LowSinceDot = reader.ReadInt64();
+
+            reader.ReadBytes(this.nametableRAM);
+            if (this.isCharacterRAM)
+            {
+                reader.ReadBytes(this.characterMemory);
             }
         }
 
