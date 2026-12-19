@@ -1,18 +1,19 @@
 {
   "name": "The Legend of Zelda (USA)",
-  "notes": "RAM addresses from https://datacrystal.tcrf.net/wiki/The_Legend_of_Zelda/RAM_map, checked against MICE with the probe command. Terms only count during normal play (game mode $0012 = 5), so menus and the name screen don't count as progress. $00E0 = 1 while Select-paused and $00E1 is non-zero while the item screen opens or is open (both checked with the probe). Select is blocked during play (pausing hides Link from damage); Start too until Link owns a B item, so the item screen only opens once there is something to choose. Switching items pays when play resumes with a newly selected item ($0656, the item cursor, only moves to owned items). Archive cells (Go-Explore start points) are the level, room and what Link owns, saved only in normal play; bombs and the key count are left out so using them doesn't split cells. Room and level visits are rarity-scaled: reward / sqrt(games that have been there).",
+  "notes": "RAM addresses from https://datacrystal.tcrf.net/wiki/The_Legend_of_Zelda/RAM_map, checked against MICE with the probe command. Terms only count during normal play (game mode $0012 = 5), so menus and the name screen don't count as progress. $00E0 = 1 while Select-paused and $00E1 is non-zero while the item screen opens or is open (both checked with the probe). Select is blocked during play (pausing hides Link from damage); Start too until Link owns a B item, so the item screen only opens once there is something to choose. Switching items pays when play resumes with a newly selected item ($0656, the item cursor, only moves to owned items). Archive cells (Go-Explore start points) are the level, room and what Link owns, saved only in normal play; bombs and the key count are left out so using them doesn't split cells. Inside a cave (sword cave, shops) $0012 stays 0x0B (11), checked with random play from the start room: so cells, item terms and place visits also count in mode 11, and Inside cave (bit 3 of $0012) tells a cave from the room outside. A game ends when Link dies: $0012 goes 5 -> 0x11 (dying, $0670 = 0) -> 8 (Continue/Save/Retry), checked with random play from archived cells. Room and level visits are rarity-scaled: reward / sqrt(games that have been there).",
   "blockedButtons": [
     {
       "buttons": [ "Select" ],
-      "when": [ "0x0012=5" ]
+      "when": [ "0x0012=5,11" ]
     },
     {
       "buttons": [ "Start" ],
-      "when": [ "0x0012=5", "0x0674=0", "0x0675=0", "0x0658=0", "0x065A=0", "0x065B=0", "0x065C=0", "0x065D=0", "0x065E=0", "0x065F=0", "0x0666=0" ]
+      "when": [ "0x0012=5,11", "0x0674=0", "0x0675=0", "0x0658=0", "0x065A=0", "0x065B=0", "0x065C=0", "0x065D=0", "0x065E=0", "0x065F=0", "0x0666=0" ]
     }
   ],
+  "endWhen": [ "0x0012=0x11" ],
   "cell": {
-    "when": [ "0x0012=5", "0x00E0=0", "0x00E1=0" ],
+    "when": [ "0x0012=5,11", "0x00E0=0", "0x00E1=0" ],
     "parts": [
       { "name": "Level", "address": "0x0010" },
       { "name": "Room", "address": "0x00EB" },
@@ -35,9 +36,36 @@
       { "name": "Power bracelet", "address": "0x0665", "owned": true },
       { "name": "Boomerang", "address": "0x0674", "owned": true },
       { "name": "Magic boomerang", "address": "0x0675", "owned": true },
-      { "name": "Magic shield", "address": "0x0676", "owned": true }
+      { "name": "Magic shield", "address": "0x0676", "owned": true },
+      { "name": "Inside cave", "address": "0x0012", "mask": "0x08" }
     ]
   },
+  "goalFeatures": [
+    { "name": "Level", "address": "0x0010", "scale": 9, "slot": 0 },
+    { "name": "Room column", "address": "0x00EB", "mask": "0x0F", "scale": 15, "slot": 1 },
+    { "name": "Room row", "address": "0x00EB", "mask": "0xF0", "scale": 7, "slot": 2 },
+    { "name": "Inside cave", "address": "0x0012", "mask": "0x08", "slot": 3 },
+    { "name": "Sword", "address": "0x0657", "scale": 3, "slot": 4 },
+    { "name": "Heart containers", "address": "0x066F", "mask": "0xF0", "scale": 15, "slot": 5 },
+    { "name": "Triforce", "address": "0x0671", "bits": true, "scale": 8, "slot": 6 },
+    { "name": "Has keys", "address": "0x066E", "owned": true, "slot": 7 },
+    { "name": "Arrows", "address": "0x0659", "scale": 2, "slot": 8 },
+    { "name": "Bow", "address": "0x065A", "owned": true, "slot": 9 },
+    { "name": "Candle", "address": "0x065B", "scale": 2, "slot": 10 },
+    { "name": "Whistle", "address": "0x065C", "owned": true, "slot": 11 },
+    { "name": "Food", "address": "0x065D", "owned": true, "slot": 12 },
+    { "name": "Potion or letter", "address": "0x065E", "scale": 2, "slot": 13 },
+    { "name": "Magic rod", "address": "0x065F", "owned": true, "slot": 14 },
+    { "name": "Raft", "address": "0x0660", "owned": true, "slot": 15 },
+    { "name": "Magic book", "address": "0x0661", "owned": true, "slot": 16 },
+    { "name": "Ring", "address": "0x0662", "scale": 2, "slot": 17 },
+    { "name": "Step ladder", "address": "0x0663", "owned": true, "slot": 18 },
+    { "name": "Magic key", "address": "0x0664", "owned": true, "slot": 19 },
+    { "name": "Power bracelet", "address": "0x0665", "owned": true, "slot": 20 },
+    { "name": "Boomerang", "address": "0x0674", "owned": true, "slot": 21 },
+    { "name": "Magic boomerang", "address": "0x0675", "owned": true, "slot": 22 },
+    { "name": "Magic shield", "address": "0x0676", "owned": true, "slot": 23 }
+  ],
   "stateFeatures": [
     { "name": "Level", "address": "0x0010", "scale": 9 },
     { "name": "Room column", "address": "0x00EB", "mask": "0x0F", "scale": 15 },
@@ -73,10 +101,10 @@
     {
       "name": "Screens and rooms visited",
       "kind": "Visit",
-      "addresses": [ "0x0010", "0x00EB" ],
+      "addresses": [ "0x0010", "0x00EB", "0x0012" ],
       "reward": 0.5,
       "rarityScaled": true,
-      "when": "0x0012=5"
+      "when": "0x0012=5,11"
     },
     {
       "name": "Heart containers",
@@ -84,7 +112,7 @@
       "addresses": [ "0x066F" ],
       "mask": "0xF0",
       "reward": 3.0,
-      "when": "0x0012=5"
+      "when": "0x0012=5,11"
     },
     {
       "name": "Hearts lost",
@@ -99,7 +127,7 @@
       "kind": "NewMax",
       "addresses": [ "0x0657" ],
       "reward": 3.0,
-      "when": "0x0012=5"
+      "when": "0x0012=5,11"
     },
     {
       "name": "Items switched to and used in play",
@@ -113,21 +141,21 @@
       "kind": "NewMaxBits",
       "addresses": [ "0x0671" ],
       "reward": 10.0,
-      "when": "0x0012=5"
+      "when": "0x0012=5,11"
     },
     {
       "name": "Dungeon maps",
       "kind": "NewMaxBits",
       "addresses": [ "0x0668" ],
       "reward": 1.0,
-      "when": "0x0012=5"
+      "when": "0x0012=5,11"
     },
     {
       "name": "Dungeon compasses",
       "kind": "NewMaxBits",
       "addresses": [ "0x0667" ],
       "reward": 1.0,
-      "when": "0x0012=5"
+      "when": "0x0012=5,11"
     },
     {
       "name": "Levels entered (overworld + dungeons)",
@@ -142,37 +170,37 @@
       "kind": "NewMax",
       "addresses": [ "0x066E" ],
       "reward": 0.3,
-      "when": "0x0012=5"
+      "when": "0x0012=5,11"
     },
     {
       "name": "Bombs",
       "kind": "NewMax",
       "addresses": [ "0x0658" ],
       "reward": 0.1,
-      "when": "0x0012=5"
+      "when": "0x0012=5,11"
     },
     {
       "name": "Rupees",
       "kind": "NewMax",
       "addresses": [ "0x066D" ],
       "reward": 0.02,
-      "when": "0x0012=5"
+      "when": "0x0012=5,11"
     },
-    { "name": "Arrows", "kind": "NewMax", "addresses": [ "0x0659" ], "reward": 1.0, "when": "0x0012=5" },
-    { "name": "Bow", "kind": "NewMax", "addresses": [ "0x065A" ], "reward": 1.0, "when": "0x0012=5" },
-    { "name": "Candle", "kind": "NewMax", "addresses": [ "0x065B" ], "reward": 1.0, "when": "0x0012=5" },
-    { "name": "Whistle", "kind": "NewMax", "addresses": [ "0x065C" ], "reward": 1.0, "when": "0x0012=5" },
-    { "name": "Food", "kind": "NewMax", "addresses": [ "0x065D" ], "reward": 1.0, "when": "0x0012=5" },
-    { "name": "Potion or letter", "kind": "NewMax", "addresses": [ "0x065E" ], "reward": 1.0, "when": "0x0012=5" },
-    { "name": "Magic rod", "kind": "NewMax", "addresses": [ "0x065F" ], "reward": 1.0, "when": "0x0012=5" },
-    { "name": "Raft", "kind": "NewMax", "addresses": [ "0x0660" ], "reward": 1.0, "when": "0x0012=5" },
-    { "name": "Magic book", "kind": "NewMax", "addresses": [ "0x0661" ], "reward": 1.0, "when": "0x0012=5" },
-    { "name": "Ring", "kind": "NewMax", "addresses": [ "0x0662" ], "reward": 1.0, "when": "0x0012=5" },
-    { "name": "Step ladder", "kind": "NewMax", "addresses": [ "0x0663" ], "reward": 1.0, "when": "0x0012=5" },
-    { "name": "Magic key", "kind": "NewMax", "addresses": [ "0x0664" ], "reward": 1.0, "when": "0x0012=5" },
-    { "name": "Power bracelet", "kind": "NewMax", "addresses": [ "0x0665" ], "reward": 1.0, "when": "0x0012=5" },
-    { "name": "Boomerang", "kind": "NewMax", "addresses": [ "0x0674" ], "reward": 1.0, "when": "0x0012=5" },
-    { "name": "Magic boomerang", "kind": "NewMax", "addresses": [ "0x0675" ], "reward": 1.0, "when": "0x0012=5" },
-    { "name": "Magic shield", "kind": "NewMax", "addresses": [ "0x0676" ], "reward": 1.0, "when": "0x0012=5" }
+    { "name": "Arrows", "kind": "NewMax", "addresses": [ "0x0659" ], "reward": 1.0, "when": "0x0012=5,11" },
+    { "name": "Bow", "kind": "NewMax", "addresses": [ "0x065A" ], "reward": 1.0, "when": "0x0012=5,11" },
+    { "name": "Candle", "kind": "NewMax", "addresses": [ "0x065B" ], "reward": 1.0, "when": "0x0012=5,11" },
+    { "name": "Whistle", "kind": "NewMax", "addresses": [ "0x065C" ], "reward": 1.0, "when": "0x0012=5,11" },
+    { "name": "Food", "kind": "NewMax", "addresses": [ "0x065D" ], "reward": 1.0, "when": "0x0012=5,11" },
+    { "name": "Potion or letter", "kind": "NewMax", "addresses": [ "0x065E" ], "reward": 1.0, "when": "0x0012=5,11" },
+    { "name": "Magic rod", "kind": "NewMax", "addresses": [ "0x065F" ], "reward": 1.0, "when": "0x0012=5,11" },
+    { "name": "Raft", "kind": "NewMax", "addresses": [ "0x0660" ], "reward": 1.0, "when": "0x0012=5,11" },
+    { "name": "Magic book", "kind": "NewMax", "addresses": [ "0x0661" ], "reward": 1.0, "when": "0x0012=5,11" },
+    { "name": "Ring", "kind": "NewMax", "addresses": [ "0x0662" ], "reward": 1.0, "when": "0x0012=5,11" },
+    { "name": "Step ladder", "kind": "NewMax", "addresses": [ "0x0663" ], "reward": 1.0, "when": "0x0012=5,11" },
+    { "name": "Magic key", "kind": "NewMax", "addresses": [ "0x0664" ], "reward": 1.0, "when": "0x0012=5,11" },
+    { "name": "Power bracelet", "kind": "NewMax", "addresses": [ "0x0665" ], "reward": 1.0, "when": "0x0012=5,11" },
+    { "name": "Boomerang", "kind": "NewMax", "addresses": [ "0x0674" ], "reward": 1.0, "when": "0x0012=5,11" },
+    { "name": "Magic boomerang", "kind": "NewMax", "addresses": [ "0x0675" ], "reward": 1.0, "when": "0x0012=5,11" },
+    { "name": "Magic shield", "kind": "NewMax", "addresses": [ "0x0676" ], "reward": 1.0, "when": "0x0012=5,11" }
   ]
 }

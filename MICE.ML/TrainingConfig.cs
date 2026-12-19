@@ -66,6 +66,39 @@ namespace MICE.ML
         /// <summary>Most cells the archive holds (each keeps a save state of about 85 KB).</summary>
         public int MaxArchiveCells { get; set; } = 5000;
 
+        // Goal-conditioned play (policy-based Go-Explore, Ecoffet et al. 2021): games walk to archived cells along their
+        // routes before exploring. Needs an archive and a profile with goal features. See Docs\GoalConditionedReturn.md.
+
+        /// <summary>Games walk to their target cell instead of loading its save state (set when a run starts; can't change).</summary>
+        public bool GoalConditioned { get; set; }
+
+        /// <summary>Width of each goal block in the network's input. Fixed for the life of a run; unused slots are 0.</summary>
+        public int GoalSlots { get; set; } = 32;
+
+        /// <summary>Chance a game loads its target cell's save state and only explores (today's Go-Explore start).</summary>
+        public double ExploreOnlyChance { get; set; } = 0.3;
+
+        /// <summary>Chance a game walks the whole route from power-on (the rest start from the cell d hops before the target).</summary>
+        public double PowerOnReturnChance { get; set; } = 0.1;
+
+        /// <summary>Reward for each route cell reached, and once more on reaching the target.</summary>
+        public double GoalReward { get; set; } = 1.0;
+
+        /// <summary>How many route cells ahead count when reached (skipping past one is fine).</summary>
+        public int PathWindow { get; set; } = 3;
+
+        /// <summary>Steps allowed to reach the next route cell before the walk counts as failed and the game explores from there.</summary>
+        public int SubgoalTimeoutSteps { get; set; } = 300;
+
+        /// <summary>d goes up when more than this share of returns of the full d hops succeed.</summary>
+        public double CurriculumRaise { get; set; } = 0.7;
+
+        /// <summary>d goes down when fewer than this share succeed.</summary>
+        public double CurriculumLower { get; set; } = 0.4;
+
+        /// <summary>Returns of the full d hops needed before d is judged.</summary>
+        public int CurriculumWindow { get; set; } = 64;
+
         // Rollouts and PPO
 
         /// <summary>Steps each game takes between updates of the networks.</summary>

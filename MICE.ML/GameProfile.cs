@@ -36,6 +36,42 @@ namespace MICE.ML
         /// </summary>
         public List<RamValue> StateFeatures { get; set; } = [];
 
+        /// <summary>
+        /// What a goal cell is to the network in goal-conditioned runs: RAM values that say where the player is and what
+        /// they own, each in its own numbered slot (see <see cref="RamValue.Slot"/>). The network gets them three times:
+        /// for the current moment, the next goal cell and the one after it. Optional; goal-conditioned runs need it.
+        /// </summary>
+        public List<RamValue> GoalFeatures { get; set; } = [];
+
+        /// <summary>
+        /// Conditions like "0x0012=0x11" that end the game as soon as all hold (e.g. the player died), so no time is
+        /// spent on game-over screens and dying costs whatever the rest of the game would have earned. Optional.
+        /// </summary>
+        public List<string> EndWhen { get; set; } = [];
+
+        private List<(int Address, HashSet<int> Values)> endConditions = [];
+
+        /// <summary>
+        /// Gets whether <paramref name="ram"/> shows a moment that ends the game (see <see cref="EndWhen"/>).
+        /// </summary>
+        public bool EndsGame(ReadOnlySpan<byte> ram)
+        {
+            if (this.endConditions.Count == 0)
+            {
+                return false;
+            }
+
+            foreach (var (address, values) in this.endConditions)
+            {
+                if (!values.Contains(ram[address]))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
         public static GameProfile Load(string path)
         {
             var profile = JsonSerializer.Deserialize<GameProfile>(File.ReadAllText(path), TrainingConfig.JsonOptions)
@@ -51,12 +87,41 @@ namespace MICE.ML
             }
 
             profile.Cell?.Validate(path);
+            profile.endConditions = profile.EndWhen.Select(ProgressTerm.ParseCondition).ToList();
             foreach (var feature in profile.StateFeatures)
             {
                 feature.Validate(path);
             }
 
+            var slots = new HashSet<int>();
+            foreach (var feature in profile.GoalFeatures)
+            {
+                feature.Validate(path);
+                if (feature.Slot < 0 || !slots.Add(feature.Slot))
+                {
+                    throw new InvalidDataException($"{path}: goal feature '{feature.Name}' needs its own slot (0 or more, not used by another).");
+                }
+            }
+
             return profile;
+        }
+
+        /// <summary>
+        /// Gets the number of slots the goal features need (the highest slot + 1).
+        /// </summary>
+        public int GoalSlotsUsed => this.GoalFeatures.Count == 0 ? 0 : this.GoalFeatures.Max(f => f.Slot) + 1;
+
+        /// <summary>
+        /// Writes the goal features read from <paramref name="ram"/> into their slots of <paramref name="slots"/>; slots
+        /// no feature uses are 0.
+        /// </summary>
+        public void ReadGoalFeatures(ReadOnlySpan<byte> ram, Span<float> slots)
+        {
+            slots.Clear();
+            foreach (var feature in this.GoalFeatures)
+            {
+                slots[feature.Slot] = Math.Clamp(feature.Read(ram) / (float)feature.Scale, 0f, 1f);
+            }
         }
 
         /// <summary>
@@ -153,6 +218,17 @@ namespace MICE.ML
         /// </summary>
         public int Scale { get; set; } = 1;
 
+        /// <summary>
+        /// Goal features only: the input slot this value goes in. A slot is never moved or reused, so a run's network keeps
+        /// meaning the same thing by it when goal features are added later (a new one takes a free slot).
+        /// </summary>
+        public int Slot { get; set; } = -1;
+
+        /// <summary>
+        /// Gets a text that changes whenever the way this value is read changes (for cell definition fingerprints).
+        /// </summary>
+        internal string Describe() => $"{this.Address}/{this.Mask}/{this.Bits}/{this.Owned}/{this.Scale}";
+
         private int address;
         private int mask;
         private int shift;
@@ -216,6 +292,22 @@ namespace MICE.ML
             }
 
             this.conditions = this.When.Select(ProgressTerm.ParseCondition).ToList();
+        }
+
+        /// <summary>
+        /// Gets a short fingerprint of the definition (parts in order, how each is read, and the conditions): two
+        /// definitions with the same fingerprint give every moment the same key. Names don't count.
+        /// </summary>
+        public string Fingerprint()
+        {
+            var text = string.Join(";", this.Parts.Select(p => p.Describe())) + "|" + string.Join(";", this.When);
+            ulong hash = 14695981039346656037;
+            foreach (var c in text)
+            {
+                hash = (hash ^ c) * 1099511628211;
+            }
+
+            return hash.ToString("X16", CultureInfo.InvariantCulture);
         }
 
         /// <summary>

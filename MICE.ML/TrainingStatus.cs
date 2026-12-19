@@ -36,6 +36,9 @@ namespace MICE.ML
 
         public long EpisodesFinished { get; set; }
 
+        /// <summary>Games ended by the profile's end conditions (e.g. the player died) since this training session started.</summary>
+        public long GamesEndedByRuleThisSession { get; set; }
+
         /// <summary>Different rough screens (see NesEnvironment.CoarseKey) reached since the run started: the plainest measure of exploring.</summary>
         public long DistinctScreens { get; set; }
 
@@ -96,6 +99,38 @@ namespace MICE.ML
 
         /// <summary>The cells with the most progress behind them.</summary>
         public List<string> BestCells { get; set; } = [];
+
+        /// <summary>Whether games walk to their target cells (goal-conditioned run); the return fields below are only set then.</summary>
+        public bool GoalConditioned { get; set; }
+
+        /// <summary>d: how many hops before the target most returns start.</summary>
+        public int ReturnHops { get; set; }
+
+        /// <summary>The success rate of full-d returns that last moved d (or kept it).</summary>
+        public double? LastCurriculumRate { get; set; }
+
+        /// <summary>Returns that finished during the last update, and those that reached their target.</summary>
+        public long ReturnsLastUpdate { get; set; }
+
+        public long ReturnSuccessesLastUpdate { get; set; }
+
+        /// <summary>Share of the last update's steps spent walking to a target.</summary>
+        public double ReturningShare { get; set; }
+
+        /// <summary>Over the run, per distance bucket (hops attempted): "successes of attempts (rate)".</summary>
+        public Dictionary<string, string> ReturnsByDistance { get; set; } = [];
+
+        /// <summary>Over the run: returns from power-on, those that reached the target, and the most hops one walked.</summary>
+        public long PowerOnReturns { get; set; }
+
+        public long PowerOnReturnSuccesses { get; set; }
+
+        public int BestPowerOnHops { get; set; }
+
+        /// <summary>Over the run's successful returns: agent steps per hop, and the archive's own steps per hop on the same routes.</summary>
+        public double StepsPerHop { get; set; }
+
+        public double ArchiveStepsPerHop { get; set; }
 
         public string? LastCheckpoint { get; set; }
 

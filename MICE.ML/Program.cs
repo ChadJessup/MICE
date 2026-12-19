@@ -3,10 +3,12 @@ using MICE.ML;
 
 // MICE.ML: teaches an agent to play a NES game from the screen alone, rewarded only for finding things it hasn't seen.
 //
-//   MICE.ML train --rom <file.nes> [--profile <game.json>] [--run <folder>] [--envs N] [--threads N] [--max-steps N] [--device cuda|cpu]
+//   MICE.ML train --rom <file.nes> [--profile <game.json>] [--goals] [--run <folder>] [--envs N] [--threads N] [--max-steps N] [--device cuda|cpu]
 //   MICE.ML probe --rom <file.nes> --profile <game.json> [--machines N] [--steps N] [--out <folder>]
 //   MICE.ML status [--run <folder>]
 //   MICE.ML stop [--run <folder>]
+//   MICE.ML record [--run <folder>] [--games N] [--seconds N] [--from-archive 0..1] [--out <file.mp4>] [--ffmpeg <path>]
+//   MICE.ML rekey [--run <folder>]   (after a change to the cell definition; the run must be stopped)
 //
 // A run folder defaults to runs\<ROM file name> under the current folder; status and stop default to the run updated last.
 // Starting train on a folder that already has a run resumes it with the settings it was started with.
@@ -20,8 +22,71 @@ return command switch
     "status" => Status(options),
     "stop" => Stop(options),
     "probe" => Probe(options),
+    "record" => Record(options),
+    "rekey" => Rekey(options),
     _ => Help(),
 };
+
+static int Rekey(Dictionary<string, string> options)
+{
+    var run = FindRun(options);
+    if (run == null)
+    {
+        Console.Error.WriteLine("No run found.");
+        return 2;
+    }
+
+    var status = TrainingStatus.Load(Path.Combine(run, "status.json"));
+    if (status?.State == "running" && DateTime.UtcNow - status.UpdatedUtc < TimeSpan.FromMinutes(10))
+    {
+        Console.Error.WriteLine($"The run in {run} is still running; stop it first (MICE.ML stop --run \"{run}\").");
+        return 2;
+    }
+
+    var config = TrainingConfig.Load(Path.Combine(run, "config.json"));
+    var profile = string.IsNullOrWhiteSpace(config.GameProfilePath) ? null : GameProfile.Load(config.GameProfilePath);
+    if (profile?.Cell == null)
+    {
+        Console.Error.WriteLine("The run's game profile has no cell definition.");
+        return 2;
+    }
+
+    var checkpoint = Path.Combine(run, "checkpoint");
+    var archive = new CellArchive(config.MaxArchiveCells);
+    archive.Load(checkpoint);
+    if (archive.Count == 0)
+    {
+        Console.Error.WriteLine($"{checkpoint} has no archive.");
+        return 2;
+    }
+
+    if (archive.Fingerprint == profile.Cell.Fingerprint())
+    {
+        Console.WriteLine("The archive already matches the profile's cell definition; nothing to do.");
+        return 0;
+    }
+
+    Console.WriteLine(archive.Rekey(profile.Cell, checkpoint));
+    return 0;
+}
+
+static int Record(Dictionary<string, string> options)
+{
+    var run = FindRun(options);
+    if (run == null)
+    {
+        Console.Error.WriteLine("No run found.");
+        return 2;
+    }
+
+    int games = int.Parse(options.GetValueOrDefault("games", "4"), CultureInfo.InvariantCulture);
+    double seconds = double.Parse(options.GetValueOrDefault("seconds", "30"), CultureInfo.InvariantCulture);
+    double fromArchive = double.Parse(options.GetValueOrDefault("from-archive", "1"), CultureInfo.InvariantCulture);
+    var output = Path.GetFullPath(options.GetValueOrDefault("out", Path.Combine(run, "video.mp4")));
+    var ffmpeg = options.GetValueOrDefault("ffmpeg", "ffmpeg");
+    Console.WriteLine(Recorder.Record(run, output, games, seconds, ffmpeg, fromArchive));
+    return 0;
+}
 
 static int Train(Dictionary<string, string> options)
 {
@@ -57,6 +122,7 @@ static int Train(Dictionary<string, string> options)
         if (options.TryGetValue("device", out var device)) config.Device = device;
         if (options.TryGetValue("seed", out var seed)) config.Seed = int.Parse(seed, CultureInfo.InvariantCulture);
         if (options.TryGetValue("profile", out var profile)) config.GameProfilePath = Path.GetFullPath(profile);
+        if (options.ContainsKey("goals")) config.GoalConditioned = true;
         Directory.CreateDirectory(run);
         config.Save(configPath);
         Console.WriteLine($"Starting a new run in {run}.");
@@ -116,7 +182,7 @@ static int Status(Dictionary<string, string> options)
     Console.WriteLine($"Game:             {Path.GetFileName(status.RomPath)}");
     Console.WriteLine($"Training time:    {status.TrainingHours:F2} h  ({status.Updates:N0} updates, {status.TotalSteps:N0} steps)");
     Console.WriteLine($"Play time:        {status.PlayHours:F1} h of NES play ({status.TotalFrames:N0} frames, {status.FramesPerSecond:F0} fps now)");
-    Console.WriteLine($"Games finished:   {status.EpisodesFinished:N0}");
+    Console.WriteLine($"Games finished:   {status.EpisodesFinished:N0} ({status.GamesEndedByRuleThisSession:N0} ended early by the profile, e.g. deaths, since this session started)");
     Console.WriteLine($"Distinct screens: {status.DistinctScreens:N0} (+{status.NewScreensLastUpdate} last update)");
     Console.WriteLine($"Curiosity:        {status.MeanCuriosity:G4}  predictor loss {status.PredictorLoss:G4}");
     Console.WriteLine($"Policy:           entropy {status.Entropy:F3}  policy loss {status.PolicyLoss:G4}  value loss {status.ValueLoss:G4}  clipped {status.ClipFraction:P1}");
@@ -147,6 +213,14 @@ static int Status(Dictionary<string, string> options)
         }
 
         Console.WriteLine($"Frontier:         {status.Frontier}");
+    }
+
+    if (status.GoalConditioned)
+    {
+        Console.WriteLine($"Returns:          d = {status.ReturnHops} hops ({(status.LastCurriculumRate is double rate ? $"last judged at {rate:P0} success" : "not judged yet")}), {status.ReturnSuccessesLastUpdate} of {status.ReturnsLastUpdate} reached their target last update, {status.ReturningShare:P0} of steps spent walking");
+        Console.WriteLine($"  by distance:    {string.Join(", ", status.ReturnsByDistance.Select(r => $"{r.Key} hops: {r.Value}"))}");
+        Console.WriteLine($"  from power-on:  {status.PowerOnReturnSuccesses:N0} of {status.PowerOnReturns:N0} reached their target, most hops walked {status.BestPowerOnHops}");
+        Console.WriteLine($"  steps per hop:  {status.StepsPerHop:F1} walking, {status.ArchiveStepsPerHop:F1} on the archive's routes");
     }
 
     Console.WriteLine($"Snapshot:         {status.Snapshot}");
@@ -194,10 +268,12 @@ static int Probe(Dictionary<string, string> options)
 
 static int Help()
 {
-    Console.WriteLine("MICE.ML train --rom <file.nes> [--profile <game.json>] [--run <folder>] [--envs N] [--threads N] [--max-steps N] [--device cuda|cpu] [--seed N]");
+    Console.WriteLine("MICE.ML train --rom <file.nes> [--profile <game.json>] [--goals] [--run <folder>] [--envs N] [--threads N] [--max-steps N] [--device cuda|cpu] [--seed N]");
     Console.WriteLine("MICE.ML probe --rom <file.nes> --profile <game.json> [--machines N] [--steps N] [--out <folder>]");
     Console.WriteLine("MICE.ML status [--run <folder>]");
     Console.WriteLine("MICE.ML stop [--run <folder>]");
+    Console.WriteLine("MICE.ML record [--run <folder>] [--games N] [--seconds N] [--from-archive 0..1] [--out <file.mp4>] [--ffmpeg <path>]");
+    Console.WriteLine("MICE.ML rekey [--run <folder>]");
     return 2;
 }
 

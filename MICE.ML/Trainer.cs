@@ -40,6 +40,7 @@ namespace MICE.ML
         private readonly GameProfile? profile;
         private readonly VisitCounts visitCounts = new();
         private readonly CellArchive? archive;
+        private readonly ReturnCurriculum? curriculum;
         private readonly byte[] rom;
         private readonly int featureCount;
         private readonly ConcurrentQueue<(double Return, int[] Values)> finishedGames = new();
@@ -69,25 +70,52 @@ namespace MICE.ML
                 this.profile = GameProfile.Load(config.GameProfilePath);
             }
 
-            this.featureCount = this.profile?.StateFeatures.Count ?? 0;
+            this.featureCount = NesEnvironment.FeatureCount(this.profile, config);
             if (this.profile?.Cell != null && config.ArchiveStartChance > 0)
             {
-                this.archive = new CellArchive(config.MaxArchiveCells);
+                this.archive = new CellArchive(config.MaxArchiveCells, this.profile.Cell.Fingerprint());
+            }
+
+            if (config.GoalConditioned)
+            {
+                if (!NesEnvironment.UsesGoals(this.profile, config) || this.archive == null)
+                {
+                    throw new InvalidOperationException("A goal-conditioned run needs a game profile with a cell definition and goal features, and an archive (ArchiveStartChance above 0).");
+                }
+
+                if (this.profile!.GoalSlotsUsed > config.GoalSlots)
+                {
+                    throw new InvalidOperationException($"The profile's goal features use {this.profile.GoalSlotsUsed} slots, but this run has {config.GoalSlots}; that needs a new run.");
+                }
+
+                this.curriculum = new ReturnCurriculum(config);
             }
 
             // Saved networks are loaded here, before the optimizer exists: loading swaps in new parameter tensors.
-            // The archive and visit counts are loaded before the games are made, so the first games can start from cells.
+            // The archive, visit counts and return curriculum are loaded before the games are made, so the first games
+            // can start from cells at the right distance.
             var checkpoint = Path.Combine(runFolder, CheckpointFolder);
             bool hasCheckpoint = File.Exists(Path.Combine(checkpoint, "state.json"));
             if (hasCheckpoint)
             {
                 this.archive?.Load(checkpoint);
                 this.visitCounts.Load(Path.Combine(checkpoint, "visits.bin"));
+                if (this.curriculum != null)
+                {
+                    if (this.archive!.Count > 0 && this.archive.Fingerprint != this.profile!.Cell!.Fingerprint())
+                    {
+                        throw new InvalidOperationException(
+                            $"The archive's cells were made with another cell definition than the profile's now. Run: MICE.ML rekey --run \"{runFolder}\"");
+                    }
+
+                    var saved = JsonSerializer.Deserialize<CheckpointState>(File.ReadAllText(Path.Combine(checkpoint, "state.json")), TrainingConfig.JsonOptions)!;
+                    saved.Returns?.ApplyTo(this.curriculum);
+                }
             }
 
             this.rom = File.ReadAllBytes(config.RomPath);
             this.environments = new NesEnvironment[config.Environments];
-            Parallel.For(0, config.Environments, this.ParallelOptions, i => this.environments[i] = new NesEnvironment(this.rom, config, config.Seed * 1000 + i, this.profile, this.visitCounts, this.archive));
+            Parallel.For(0, config.Environments, this.ParallelOptions, i => this.environments[i] = new NesEnvironment(this.rom, config, config.Seed * 1000 + i, this.profile, this.visitCounts, this.archive, this.curriculum));
 
             this.policy = new PolicyNetwork(NesEnvironment.Actions.Length, this.featureCount);
             this.curiosity = new CuriosityNetworks();
@@ -155,7 +183,9 @@ namespace MICE.ML
             var curiosityValues = new float[(steps + 1) * n];
             var progressValues = new float[(steps + 1) * n];
             var progressRewards = new float[steps * n];
+            var gameProgress = new float[steps * n];
             var gameEnded = new bool[steps * n];
+            var returning = new bool[steps * n];
 
             while (!this.ShouldStop())
             {
@@ -184,10 +214,12 @@ namespace MICE.ML
                     Parallel.For(0, n, this.ParallelOptions, i =>
                     {
                         var environment = this.environments[i];
+                        returning[row + i] = environment.Returning;
                         bool ended = environment.Step((int)chosen[i]);
                         gameEnded[row + i] = ended;
 
-                        progressRewards[row + i] = (float)environment.LastReward;
+                        progressRewards[row + i] = (float)environment.LastTrainingReward;
+                        gameProgress[row + i] = (float)environment.LastReward;
                         if (ended)
                         {
                             Interlocked.Increment(ref this.episodesFinishedThisUpdate);
@@ -208,9 +240,10 @@ namespace MICE.ML
                 this.Act(observations[steps], features[steps], curiosityValues.AsSpan(steps * n, n), progressValues.AsSpan(steps * n, n), new float[n]);
 
                 // 2. Learn from it.
-                var result = this.Learn(observations, features, actions, logProbs, curiosityValues, progressValues, progressRewards, gameEnded);
-                this.UpdateProgressStatus(progressRewards);
+                var result = this.Learn(observations, features, actions, logProbs, curiosityValues, progressValues, progressRewards, gameEnded, returning);
+                this.UpdateProgressStatus(gameProgress);
                 this.UpdateArchiveStatus(this.environments.Sum(e => e.ArchiveStarts) - archiveStartsBefore);
+                this.UpdateReturnStatus(returning);
 
                 // 3. Report.
                 this.status.Updates++;
@@ -220,6 +253,7 @@ namespace MICE.ML
                 this.status.PlayHours = this.status.TotalFrames / 60.0988 / 3600.0;
                 this.status.FramesPerSecond = (frames - framesBefore) / updateClock.Elapsed.TotalSeconds;
                 this.status.EpisodesFinished += Interlocked.Exchange(ref this.episodesFinishedThisUpdate, 0);
+                this.status.GamesEndedByRuleThisSession = this.environments.Sum(e => e.GamesEndedByRule);
                 this.status.DistinctScreens = this.distinctScreens.Count;
                 this.status.NewScreensLastUpdate = this.distinctScreens.Count - screensBefore;
                 this.status.MeanCuriosity = result.MeanCuriosity;
@@ -251,7 +285,8 @@ namespace MICE.ML
                     $"{this.status.FramesPerSecond:F0} fps  screens {this.status.DistinctScreens:N0} (+{this.status.NewScreensLastUpdate})  " +
                     $"curiosity {result.MeanCuriosity:G3}  predictor {result.PredictorLoss:G3}  entropy {result.Entropy:F2}" +
                     (this.profile == null ? "" : $"  progress {this.status.ProgressLastUpdate:F1} (best game {this.status.BestGameProgress:F1})") +
-                    (this.archive == null ? "" : $"  cells {this.status.ArchiveCells:N0} (+{this.status.NewCellsLastUpdate})"));
+                    (this.archive == null ? "" : $"  cells {this.status.ArchiveCells:N0} (+{this.status.NewCellsLastUpdate})") +
+                    (this.curriculum == null ? "" : $"  returns {this.status.ReturnSuccessesLastUpdate}/{this.status.ReturnsLastUpdate}  d {this.status.ReturnHops}"));
 
                 if (this.config.MaxTotalSteps > 0 && this.status.TotalSteps >= this.config.MaxTotalSteps)
                 {
@@ -374,10 +409,44 @@ namespace MICE.ML
         }
 
         /// <summary>
+        /// Goal-conditioned runs: moves the return distance d if enough returns of it finished, and folds the returns
+        /// into the status.
+        /// </summary>
+        private void UpdateReturnStatus(bool[] returning)
+        {
+            if (this.curriculum == null)
+            {
+                return;
+            }
+
+            var rate = this.curriculum.Adjust();
+            if (rate != null)
+            {
+                this.status.LastCurriculumRate = rate;
+            }
+
+            var c = this.curriculum;
+            var (attempts, successes) = c.TakeUpdateCounts();
+            this.status.GoalConditioned = true;
+            this.status.ReturnHops = c.Hops;
+            this.status.ReturnsLastUpdate = attempts;
+            this.status.ReturnSuccessesLastUpdate = successes;
+            this.status.ReturningShare = returning.Count(r => r) / (double)returning.Length;
+            this.status.ReturnsByDistance = ReturnCurriculum.Buckets
+                .Select((b, i) => (b.Name, Text: c.Attempts[i] == 0 ? "none yet" : $"{c.Successes[i]:N0} of {c.Attempts[i]:N0} ({c.Successes[i] / (double)c.Attempts[i]:P0})"))
+                .ToDictionary(x => x.Name, x => x.Text);
+            this.status.PowerOnReturns = c.PowerOnAttempts;
+            this.status.PowerOnReturnSuccesses = c.PowerOnSuccesses;
+            this.status.BestPowerOnHops = c.BestPowerOnHops;
+            this.status.StepsPerHop = c.HopsWalked == 0 ? 0 : c.StepsWalking / (double)c.HopsWalked;
+            this.status.ArchiveStepsPerHop = c.HopsWalked == 0 ? 0 : c.ArchiveStepsForHops / (double)c.HopsWalked;
+        }
+
+        /// <summary>
         /// The first two cell parts always (level and room, for Zelda), the others only when not 0 (what is owned).
         /// </summary>
         private static string DescribeCell(ArchiveCell cell, List<RamValue> parts)
-            => string.Join(", ", parts.Select((p, i) => (p, i)).Where(x => x.i < 2 || cell.Values[x.i] != 0).Select(x => $"{x.p.Name} {cell.Values[x.i]}")) +
+            => string.Join(", ", parts.Select((p, i) => (p, i)).Where(x => x.i < cell.Values.Length && (x.i < 2 || cell.Values[x.i] != 0)).Select(x => $"{x.p.Name} {cell.Values[x.i]}")) +
                $"  | score {cell.Score:F1}, {cell.Steps:N0} steps in, chosen {cell.TimesChosen}, visited {cell.GamesVisited}, found {cell.CellsFound} new";
 
         private bool ShouldStop() => this.stopRequested || File.Exists(Path.Combine(this.runFolder, "stop"));
@@ -421,7 +490,7 @@ namespace MICE.ML
 
         private readonly record struct LearnResult(double MeanCuriosity, double PredictorLoss, double PolicyLoss, double ValueLoss, double Entropy, double ClipFraction);
 
-        private LearnResult Learn(byte[][] observations, float[][] features, long[] actions, float[] oldLogProbs, float[] values, float[] progressValues, float[] progressRewards, bool[] gameEnded)
+        private LearnResult Learn(byte[][] observations, float[][] features, long[] actions, float[] oldLogProbs, float[] values, float[] progressValues, float[] progressRewards, bool[] gameEnded, bool[] returning)
         {
             int n = this.environments.Length, steps = this.config.RolloutSteps, total = steps * n;
             using var scope = torch.NewDisposeScope();
@@ -458,6 +527,15 @@ namespace MICE.ML
             }
 
             double meanCuriosity = curiosityRewards.Average();
+
+            // Walking to a goal earns no curiosity: the walk is rewarded by the goals alone, so it isn't drawn off the route.
+            for (int k = 0; k < total; k++)
+            {
+                if (returning[k])
+                {
+                    curiosityRewards[k] = 0;
+                }
+            }
 
             // Scale curiosity by the spread of its discounted sum, so its size stays steady as the agent gets used to things.
             var discounted = new float[total];
@@ -671,7 +749,8 @@ namespace MICE.ML
             var path = Path.Combine(this.runFolder, "metrics.csv");
             if (!File.Exists(path))
             {
-                File.WriteAllText(path, "utc,update,total_steps,total_frames,fps,distinct_screens,new_screens,mean_curiosity,predictor_loss,policy_loss,value_loss,entropy,clip_fraction" + Environment.NewLine);
+                File.WriteAllText(path, "utc,update,total_steps,total_frames,fps,distinct_screens,new_screens,mean_curiosity,predictor_loss,policy_loss,value_loss,entropy,clip_fraction" +
+                    (this.curriculum == null ? "" : ",archive_cells,return_hops,returns,return_successes,returning_share,power_on_returns,power_on_successes,best_power_on_hops") + Environment.NewLine);
             }
 
             var s = this.status;
@@ -681,6 +760,13 @@ namespace MICE.ML
                 s.MeanCuriosity.ToString("G6", CultureInfo.InvariantCulture), s.PredictorLoss.ToString("G6", CultureInfo.InvariantCulture),
                 s.PolicyLoss.ToString("G6", CultureInfo.InvariantCulture), s.ValueLoss.ToString("G6", CultureInfo.InvariantCulture),
                 s.Entropy.ToString("F4", CultureInfo.InvariantCulture), s.ClipFraction.ToString("F4", CultureInfo.InvariantCulture));
+            if (this.curriculum != null)
+            {
+                line += "," + string.Join(",",
+                    s.ArchiveCells, s.ReturnHops, s.ReturnsLastUpdate, s.ReturnSuccessesLastUpdate,
+                    s.ReturningShare.ToString("F4", CultureInfo.InvariantCulture), s.PowerOnReturns, s.PowerOnReturnSuccesses, s.BestPowerOnHops);
+            }
+
             File.AppendAllText(path, line + Environment.NewLine);
         }
 
@@ -715,6 +801,9 @@ namespace MICE.ML
             public double BestGameProgress { get; set; }
 
             public Dictionary<string, int> BestProgress { get; set; } = [];
+
+            /// <summary>Goal-conditioned runs: the return distance and counts (null in other runs).</summary>
+            public ReturnCurriculumState? Returns { get; set; }
         }
 
         /// <summary>
@@ -753,6 +842,7 @@ namespace MICE.ML
                 DiscountedCuriosity = this.discountedCuriosity,
                 BestGameProgress = this.status.BestGameProgress,
                 BestProgress = this.status.BestProgress,
+                Returns = this.curriculum == null ? null : ReturnCurriculumState.From(this.curriculum),
             };
             File.WriteAllText(Path.Combine(temp, "state.json"), JsonSerializer.Serialize(state, TrainingConfig.JsonOptions));
 
