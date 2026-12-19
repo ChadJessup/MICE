@@ -122,6 +122,7 @@ namespace MICE.PPU.RicohRP2C02
         public void Latch(int address)
         {
             this.SetBusAddress(address & 0x3FFF);
+            this.AddressLatched?.Invoke(address & 0x3FFF);
             if (!this.IsLatchHeld)
             {
                 this.OctalLatch = (byte)address;
@@ -161,6 +162,12 @@ namespace MICE.PPU.RicohRP2C02
         /// watch A12 to count scanlines.
         /// </summary>
         public System.Action<bool>? A12Changed { get; set; }
+
+        /// <summary>
+        /// Gets or sets what is told the address of each PPU memory access on its ALE dot, when the address is latched.
+        /// The MMC5 finds scanlines by watching these.
+        /// </summary>
+        public System.Action<int>? AddressLatched { get; set; }
 
         private int lastA12;
 

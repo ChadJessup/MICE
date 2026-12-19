@@ -2,7 +2,7 @@
 
 namespace MICE.Nintendo.Mappers
 {
-    [AttributeUsage(AttributeTargets.Class, Inherited = false)]
+    [AttributeUsage(AttributeTargets.Class, Inherited = false, AllowMultiple = true)]
     public class MapperAttribute : Attribute
     {
         public MemoryMapperIds Id { get; private set; }

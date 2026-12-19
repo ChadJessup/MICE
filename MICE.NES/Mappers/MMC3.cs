@@ -42,7 +42,7 @@ namespace MICE.Nintendo.Mappers
         private readonly int[] bankRegisters = new int[8];
         private int bankSelect;
         private readonly int[] programOffsets = new int[4];
-        private readonly int[] characterOffsets = new int[8];
+        protected readonly int[] characterOffsets = new int[8];
 
         // Scanline counter.
         private byte irqLatch;
@@ -261,7 +261,7 @@ namespace MICE.Nintendo.Mappers
             }
         }
 
-        private void UpdateBanks()
+        protected virtual void UpdateBanks()
         {
             // PRG: $A000 is always R7 and $E000 the last bank; bit 6 swaps $8000 (R6) with $C000 (second-to-last bank).
             var secondToLast = this.programBankCount - 2;
@@ -285,7 +285,7 @@ namespace MICE.Nintendo.Mappers
 
         private int ProgramOffset(int bank) => (((bank % this.programBankCount) + this.programBankCount) % this.programBankCount) * ProgramBankSize;
 
-        private int CharacterOffset(int bank) => (bank % this.characterBankCount) * CharacterBankSize;
+        protected int CharacterOffset(int bank) => (bank % this.characterBankCount) * CharacterBankSize;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private int GetNametableAddress(int address)

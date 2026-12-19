@@ -84,6 +84,18 @@ namespace MICE.Nintendo
         private INESInput Controller2;
         private IExternalHandler mapper;
 
+        /// <summary>
+        /// Gets or sets whether the cartridge has registers at $4020-$5FFF (MMC5, Namco 163 and others), so reads and
+        /// writes there go to it instead of being open bus.
+        /// </summary>
+        public bool MapperUsesExpansionArea { get; set; }
+
+        /// <summary>
+        /// Gets or sets what is told about CPU writes to the PPU registers (register 0-7, value), for cartridges that
+        /// listen in on them (MMC5 watches PPUCTRL and PPUMASK).
+        /// </summary>
+        public Action<int, byte>? PPURegisterWritten { get; set; }
+
         private readonly APU apu;
 
         /// <summary>
@@ -254,6 +266,11 @@ namespace MICE.Nintendo
                 case 0x4017:
                     return (byte)((this.internalBus & 0xE0) | ((this.Controller2?.ReadByte(index) ?? 0) & 0x1F));
                 default:
+                    if (index >= 0x4020 && this.MapperUsesExpansionArea)
+                    {
+                        return this.mapper.ReadByte(index);
+                    }
+
                     // Write-only APU registers, $4014, and unused space up to $5FFF: open bus.
                     return this.dataBus;
             }
@@ -304,6 +321,7 @@ namespace MICE.Nintendo
             else if (index < 0x4000)
             {
                 this.WritePPURegister(index & 0x0007, value);
+                this.PPURegisterWritten?.Invoke(index & 0x0007, value);
             }
             else
             {
@@ -342,10 +360,14 @@ namespace MICE.Nintendo
                     break;
                 default:
                     // $4000-$4013, $4015 and $4017 (the frame counter, not controller 2) are APU registers.
-                    // Nothing else lives here: no supported mapper uses $4020-$5FFF.
+                    // $4020-$5FFF belongs to the cartridge, for the mappers that have registers there.
                     if (index <= 0x4017)
                     {
                         this.apu.Write(index, value);
+                    }
+                    else if (index >= 0x4020 && this.MapperUsesExpansionArea)
+                    {
+                        this.mapper.Write(index, value);
                     }
 
                     break;

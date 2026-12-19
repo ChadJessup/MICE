@@ -78,6 +78,11 @@ namespace MICE.Nintendo.Loaders
         public MemoryMapperIds MemoryMapperId { get; private set; }
         public MirroringMode MirroringMode { get; private set; }
 
+        /// <summary>
+        /// Gets the NES 2.0 submapper (byte 8, high nibble), or 0 when the header is older and doesn't say.
+        /// </summary>
+        public int Submapper { get; private set; }
+
         public INESFile Parse(byte[] bytes)
         {
             this.Header = new ArraySegment<byte>(bytes, 0, 16);
@@ -138,6 +143,7 @@ namespace MICE.Nintendo.Loaders
                 var ramShift = this.Header.Get(10) & 0x0F;
                 var nvramShift = this.Header.Get(10) >> 4;
                 this.ProgramRAMSize = (ramShift > 0 ? 64 << ramShift : 0) + (nvramShift > 0 ? 64 << nvramShift : 0);
+                this.Submapper = this.Header.Get(8) >> 4;
             }
             else
             {
@@ -184,6 +190,7 @@ namespace MICE.Nintendo.Loaders
                 SRAM = this.SRAM,
                 ProgramRAMSize = this.ProgramRAMSize,
                 HasBattery = this.HasBatteryBackedRAM,
+                Submapper = this.Submapper,
             };
 
             var crc = new Crc32();

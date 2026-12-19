@@ -254,6 +254,18 @@ namespace MICE.Nintendo.Components
             return (float)(rc / (rc + dt));
         }
 
+        // The cartridge's sound chip, if it has one, mixed in with the APU channels.
+        private MICE.Nintendo.Mappers.IExpansionAudio? expansionAudio;
+
+        /// <summary>
+        /// Gets or sets the cartridge's sound chip (VRC6, Sunsoft 5B, Namco 163, MMC5), mixed into the output; null for none.
+        /// </summary>
+        public MICE.Nintendo.Mappers.IExpansionAudio? ExpansionAudio
+        {
+            get => this.expansionAudio;
+            set => this.expansionAudio = value;
+        }
+
         // The mix only changes when a channel's output does: it's recomputed then, and every 4 cycles anyway to pick up
         // length counter changes (made in APU.cs).
         private float currentMix;
@@ -462,7 +474,7 @@ namespace MICE.Nintendo.Components
                 this.isMixDirty = false;
             }
 
-            this.sampleSum += this.currentMix;
+            this.sampleSum += this.expansionAudio == null ? this.currentMix : this.currentMix + this.expansionAudio.Output;
             this.sampleSumCount++;
 
             if (++this.sampleCycleCount >= this.cyclesPerSample)

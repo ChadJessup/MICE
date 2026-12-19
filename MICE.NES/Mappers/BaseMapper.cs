@@ -82,6 +82,64 @@ namespace MICE.Nintendo.Mappers
         {
         }
 
+        /// <summary>
+        /// Gets whether the mapper wants the address of every PPU memory access as it is latched (see <see cref="OnPPUAddressLatched"/>).
+        /// </summary>
+        public virtual bool WatchesPPUAddressLatch => false;
+
+        /// <summary>
+        /// Called on the ALE dot of each PPU memory access with its address, if <see cref="WatchesPPUAddressLatch"/>.
+        /// </summary>
+        public virtual void OnPPUAddressLatched(int address)
+        {
+        }
+
+        /// <summary>
+        /// Gets or sets a function returning the dot (0-340) the PPU is on within its scanline.
+        /// </summary>
+        public System.Func<int>? PPUCycle { get; set; }
+
+        /// <summary>
+        /// Gets or sets a function returning the PPU's scanline (-1 for the pre-render line, 0-239 visible, 240-260 after).
+        /// </summary>
+        public System.Func<int>? PPUScanline { get; set; }
+
+        /// <summary>
+        /// Gets whether the mapper has registers in the expansion area at $4020-$5FFF, so CPU reads and writes there reach it.
+        /// </summary>
+        public virtual bool UsesExpansionArea => false;
+
+        /// <summary>
+        /// Gets whether the mapper is clocked every CPU cycle (see <see cref="OnCPUCycle"/>): cycle-counting IRQs and expansion audio.
+        /// </summary>
+        public virtual bool WatchesCPUCycles => false;
+
+        /// <summary>
+        /// Called at the end of every CPU cycle, if <see cref="WatchesCPUCycles"/>.
+        /// </summary>
+        public virtual void OnCPUCycle()
+        {
+        }
+
+        /// <summary>
+        /// Gets whether the mapper listens in on CPU writes to the PPU registers (see <see cref="OnPPURegisterWrite"/>).
+        /// </summary>
+        public virtual bool WatchesPPURegisterWrites => false;
+
+        /// <summary>
+        /// Called when the CPU writes a PPU register ($2000-$2007, mirrored), if <see cref="WatchesPPURegisterWrites"/>.
+        /// </summary>
+        /// <param name="register">The register, 0-7.</param>
+        /// <param name="value">The value written.</param>
+        public virtual void OnPPURegisterWrite(int register, byte value)
+        {
+        }
+
+        /// <summary>
+        /// Gets the cartridge's own sound chip, mixed in with the APU's output, or null if it has none.
+        /// </summary>
+        public virtual IExpansionAudio? ExpansionAudio => null;
+
         public override byte[] GetBytes() => new byte[] { 0x0 };
         public abstract void AddMemorySegment(IMemorySegment memorySegment);
 

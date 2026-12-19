@@ -128,10 +128,23 @@ namespace MICE.Nintendo
                 mapper.OpenBus = () => this.rawMemoryMap.DataBus;
                 this.cartridgeMapper = mapper;
 
+                mapper.PPUCycle = () => this.PPU.Cycle;
+                mapper.PPUScanline = () => this.PPU.ScanLine;
+
                 if (mapper.WatchesPPUA12 && this.PPU.MemoryMap is PPURawMemoryMap ppuMemoryMap)
                 {
                     ppuMemoryMap.A12Changed = mapper.OnPPUA12Changed;
                 }
+
+                if (this.PPU.MemoryMap is PPURawMemoryMap ppuMap)
+                {
+                    ppuMap.AddressLatched = mapper.WatchesPPUAddressLatch ? mapper.OnPPUAddressLatched : null;
+                }
+
+                this.rawMemoryMap.MapperUsesExpansionArea = mapper.UsesExpansionArea;
+                this.rawMemoryMap.PPURegisterWritten = mapper.WatchesPPURegisterWrites ? mapper.OnPPURegisterWrite : null;
+                this.cycleWatchingMapper = mapper.WatchesCPUCycles ? mapper : null;
+                this.APU.ExpansionAudio = mapper.ExpansionAudio;
             }
 
             // At power the APU acts as if $00 was written to $4017 9 cycles before the first instruction runs
@@ -322,11 +335,15 @@ namespace MICE.Nintendo
                 this.rawMemoryMap.ApplyPendingStrobe();
             }
 
+            // Cartridges with cycle-counting IRQs or their own sound chip are clocked by M2, once per CPU cycle.
+            this.cycleWatchingMapper?.OnCPUCycle();
+
             this.HandleInterrupts();
         }
 
         private bool apuIRQLine;
         private MICE.Nintendo.Mappers.BaseMapper? cartridgeMapper;
+        private MICE.Nintendo.Mappers.BaseMapper? cycleWatchingMapper;
 
         private void DoPerCPUCycle()
         {
