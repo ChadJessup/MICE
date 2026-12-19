@@ -261,3 +261,6 @@ __pycache__/
 *.pyc
 *.diagsession
 /MigrationBackup
+
+# MICE.ML training runs (checkpoints, snapshots, metrics)
+runs/

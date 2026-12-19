@@ -1,0 +1,188 @@
+using System.Globalization;
+using MICE.ML;
+
+// MICE.ML: teaches an agent to play a NES game from the screen alone, rewarded only for finding things it hasn't seen.
+//
+//   MICE.ML train --rom <file.nes> [--run <folder>] [--envs N] [--threads N] [--max-steps N] [--device cuda|cpu]
+//   MICE.ML status [--run <folder>]
+//   MICE.ML stop [--run <folder>]
+//
+// A run folder defaults to runs\<ROM file name> under the current folder; status and stop default to the run updated last.
+// Starting train on a folder that already has a run resumes it with the settings it was started with.
+
+var command = args.Length > 0 ? args[0].ToLowerInvariant() : "help";
+var options = ParseOptions(args.Skip(1).ToArray());
+
+return command switch
+{
+    "train" => Train(options),
+    "status" => Status(options),
+    "stop" => Stop(options),
+    _ => Help(),
+};
+
+static int Train(Dictionary<string, string> options)
+{
+    string? rom = options.GetValueOrDefault("rom");
+    string? run = options.GetValueOrDefault("run");
+    if (run == null && rom == null)
+    {
+        Console.Error.WriteLine("train needs --rom (and optionally --run).");
+        return 2;
+    }
+
+    run ??= Path.Combine("runs", SafeName(Path.GetFileNameWithoutExtension(rom!)));
+    run = Path.GetFullPath(run);
+    var configPath = Path.Combine(run, "config.json");
+
+    TrainingConfig config;
+    if (File.Exists(configPath))
+    {
+        config = TrainingConfig.Load(configPath);
+        Console.WriteLine($"Resuming the run in {run} with its saved settings.");
+    }
+    else
+    {
+        if (rom == null)
+        {
+            Console.Error.WriteLine($"{run} has no run yet; give --rom to start one.");
+            return 2;
+        }
+
+        config = new TrainingConfig { RomPath = Path.GetFullPath(rom) };
+        if (options.TryGetValue("envs", out var envs)) config.Environments = int.Parse(envs, CultureInfo.InvariantCulture);
+        if (options.TryGetValue("threads", out var threads)) config.EmulatorThreads = int.Parse(threads, CultureInfo.InvariantCulture);
+        if (options.TryGetValue("device", out var device)) config.Device = device;
+        if (options.TryGetValue("seed", out var seed)) config.Seed = int.Parse(seed, CultureInfo.InvariantCulture);
+        Directory.CreateDirectory(run);
+        config.Save(configPath);
+        Console.WriteLine($"Starting a new run in {run}.");
+    }
+
+    // The step limit may be changed on each start (it says when this session ends, not how the run learns).
+    if (options.TryGetValue("max-steps", out var maxSteps)) config.MaxTotalSteps = long.Parse(maxSteps, CultureInfo.InvariantCulture);
+
+    if (!File.Exists(config.RomPath))
+    {
+        Console.Error.WriteLine($"ROM not found: {config.RomPath}");
+        return 2;
+    }
+
+    Console.WriteLine($"{config.Environments} games, {config.ResolvedEmulatorThreads} emulator threads, device {config.Device}. Create {Path.Combine(run, "stop")} or press Ctrl+C to save and stop.");
+
+    using var trainer = new Trainer(config, run);
+    Console.CancelKeyPress += (_, e) =>
+    {
+        e.Cancel = true;
+        Console.WriteLine("Stopping after this step...");
+        trainer.RequestStop();
+    };
+
+    try
+    {
+        trainer.Run();
+        return 0;
+    }
+    catch (Exception exception)
+    {
+        trainer.MarkFailed(exception);
+        Console.Error.WriteLine(exception);
+        return 1;
+    }
+}
+
+static int Status(Dictionary<string, string> options)
+{
+    var run = FindRun(options);
+    if (run == null)
+    {
+        Console.Error.WriteLine("No run found.");
+        return 2;
+    }
+
+    var status = TrainingStatus.Load(Path.Combine(run, "status.json"));
+    if (status == null)
+    {
+        Console.Error.WriteLine($"{run} has no status yet.");
+        return 2;
+    }
+
+    var age = DateTime.UtcNow - status.UpdatedUtc;
+    Console.WriteLine($"Run:              {run}");
+    Console.WriteLine($"State:            {status.State} (last update {age.TotalMinutes:F1} min ago)");
+    Console.WriteLine($"Game:             {Path.GetFileName(status.RomPath)}");
+    Console.WriteLine($"Training time:    {status.TrainingHours:F2} h  ({status.Updates:N0} updates, {status.TotalSteps:N0} steps)");
+    Console.WriteLine($"Play time:        {status.PlayHours:F1} h of NES play ({status.TotalFrames:N0} frames, {status.FramesPerSecond:F0} fps now)");
+    Console.WriteLine($"Games finished:   {status.EpisodesFinished:N0}");
+    Console.WriteLine($"Distinct screens: {status.DistinctScreens:N0} (+{status.NewScreensLastUpdate} last update)");
+    Console.WriteLine($"Curiosity:        {status.MeanCuriosity:G4}  predictor loss {status.PredictorLoss:G4}");
+    Console.WriteLine($"Policy:           entropy {status.Entropy:F3}  policy loss {status.PolicyLoss:G4}  value loss {status.ValueLoss:G4}  clipped {status.ClipFraction:P1}");
+    Console.WriteLine($"Top actions:      {string.Join(", ", status.ActionShare.OrderByDescending(a => a.Value).Take(5).Select(a => $"{a.Key} {a.Value:P0}"))}");
+    Console.WriteLine($"Snapshot:         {status.Snapshot}");
+    Console.WriteLine($"Checkpoint:       {status.LastCheckpoint}");
+    if (status.Error != null)
+    {
+        Console.WriteLine($"Error:            {status.Error}");
+    }
+
+    return 0;
+}
+
+static int Stop(Dictionary<string, string> options)
+{
+    var run = FindRun(options);
+    if (run == null)
+    {
+        Console.Error.WriteLine("No run found.");
+        return 2;
+    }
+
+    File.WriteAllText(Path.Combine(run, "stop"), "");
+    Console.WriteLine($"Asked the run in {run} to save and stop.");
+    return 0;
+}
+
+static int Help()
+{
+    Console.WriteLine("MICE.ML train --rom <file.nes> [--run <folder>] [--envs N] [--threads N] [--max-steps N] [--device cuda|cpu] [--seed N]");
+    Console.WriteLine("MICE.ML status [--run <folder>]");
+    Console.WriteLine("MICE.ML stop [--run <folder>]");
+    return 2;
+}
+
+static string? FindRun(Dictionary<string, string> options)
+{
+    if (options.TryGetValue("run", out var run))
+    {
+        return Path.GetFullPath(run);
+    }
+
+    if (!Directory.Exists("runs"))
+    {
+        return null;
+    }
+
+    return Directory.GetDirectories("runs")
+        .Where(d => File.Exists(Path.Combine(d, "status.json")))
+        .OrderByDescending(d => File.GetLastWriteTimeUtc(Path.Combine(d, "status.json")))
+        .Select(Path.GetFullPath)
+        .FirstOrDefault();
+}
+
+static Dictionary<string, string> ParseOptions(string[] arguments)
+{
+    var options = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    for (int i = 0; i < arguments.Length; i++)
+    {
+        if (arguments[i].StartsWith("--", StringComparison.Ordinal))
+        {
+            var name = arguments[i][2..];
+            options[name] = i + 1 < arguments.Length && !arguments[i + 1].StartsWith("--", StringComparison.Ordinal) ? arguments[++i] : "true";
+        }
+    }
+
+    return options;
+}
+
+static string SafeName(string name)
+    => string.Concat(name.Select(c => char.IsLetterOrDigit(c) ? c : '-')).Trim('-').Replace("--", "-");

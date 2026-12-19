@@ -5,9 +5,17 @@ namespace MICE.CPU.MOS6502
 {
     public static class AddressingMode
     {
+        // Scratch state is per thread, so several emulated CPUs can run side by side on different threads.
+        [ThreadStatic]
         private static ushort intermediateAddress;
+        [ThreadStatic]
         private static byte operandValue;
+        [ThreadStatic]
         private static ushort address;
+        [ThreadStatic]
+        private static ushort lastBaseAddress;
+        [ThreadStatic]
+        private static bool lastIndexHadDMA;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ushort GetZeroPageX(MOS6502 CPU)
@@ -97,12 +105,12 @@ namespace MICE.CPU.MOS6502
         /// Gets the address before indexing, for the last indexed instruction (abs,X / abs,Y / (ind),Y).
         /// The unofficial SHA/SHX/SHY/TAS instructions use its high byte.
         /// </summary>
-        public static ushort LastBaseAddress { get; private set; }
+        public static ushort LastBaseAddress { get => lastBaseAddress; private set => lastBaseAddress = value; }
 
         /// <summary>
         /// Gets whether a DMA halted the CPU during the last indexed instruction's dummy read (just before its write).
         /// </summary>
-        public static bool LastIndexHadDMA { get; private set; }
+        public static bool LastIndexHadDMA { get => lastIndexHadDMA; private set => lastIndexHadDMA = value; }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static ushort Index(MOS6502 CPU, ushort baseAddress, byte index, bool isWrite)

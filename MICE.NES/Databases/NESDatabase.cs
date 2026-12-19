@@ -16,7 +16,10 @@ namespace MICE.Nintendo.Databases
             public const string NesCartsPath = "NesCarts.xml";
         }
 
-        private static bool hasParsed;
+        private static volatile bool hasParsed;
+
+        // Several NES machines can load cartridges at once on different threads; only one of them parses the databases.
+        private static readonly object parseLock = new object();
 
         private static Dictionary<string, NESDatabaseEntry> entries = new Dictionary<string, NESDatabaseEntry>();
 
@@ -24,7 +27,13 @@ namespace MICE.Nintendo.Databases
         {
             if (!NESDatabase.hasParsed)
             {
-                NESDatabase.Parse();
+                lock (NESDatabase.parseLock)
+                {
+                    if (!NESDatabase.hasParsed)
+                    {
+                        NESDatabase.Parse();
+                    }
+                }
             }
 
             if (NESDatabase.entries.TryGetValue(crc32, out NESDatabaseEntry entry))

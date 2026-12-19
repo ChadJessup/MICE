@@ -41,6 +41,8 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "MICE.NES", "MICE.NES", "{AC
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MICE.Web", "MICE.Web\MICE.Web.csproj", "{284573A7-4E2D-4162-A175-212602E70951}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MICE.ML", "MICE.ML\MICE.ML.csproj", "{CBC8CD48-07D9-43FD-8022-D7F021905649}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -207,6 +209,18 @@ Global
 		{284573A7-4E2D-4162-A175-212602E70951}.Release|x64.Build.0 = Release|Any CPU
 		{284573A7-4E2D-4162-A175-212602E70951}.Release|x86.ActiveCfg = Release|Any CPU
 		{284573A7-4E2D-4162-A175-212602E70951}.Release|x86.Build.0 = Release|Any CPU
+		{CBC8CD48-07D9-43FD-8022-D7F021905649}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{CBC8CD48-07D9-43FD-8022-D7F021905649}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{CBC8CD48-07D9-43FD-8022-D7F021905649}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{CBC8CD48-07D9-43FD-8022-D7F021905649}.Debug|x64.Build.0 = Debug|Any CPU
+		{CBC8CD48-07D9-43FD-8022-D7F021905649}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{CBC8CD48-07D9-43FD-8022-D7F021905649}.Debug|x86.Build.0 = Debug|Any CPU
+		{CBC8CD48-07D9-43FD-8022-D7F021905649}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{CBC8CD48-07D9-43FD-8022-D7F021905649}.Release|Any CPU.Build.0 = Release|Any CPU
+		{CBC8CD48-07D9-43FD-8022-D7F021905649}.Release|x64.ActiveCfg = Release|Any CPU
+		{CBC8CD48-07D9-43FD-8022-D7F021905649}.Release|x64.Build.0 = Release|Any CPU
+		{CBC8CD48-07D9-43FD-8022-D7F021905649}.Release|x86.ActiveCfg = Release|Any CPU
+		{CBC8CD48-07D9-43FD-8022-D7F021905649}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

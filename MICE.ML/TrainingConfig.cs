@@ -1,0 +1,97 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace MICE.ML
+{
+    /// <summary>
+    /// Everything a training run is set up with. It is written to config.json in the run folder when a run starts, and
+    /// read back from there when the run is resumed, so a run always continues with the settings it started with.
+    /// The defaults follow the random network distillation paper (Burda et al. 2018) where the emulator allows it.
+    /// </summary>
+    public sealed class TrainingConfig
+    {
+        public static readonly JsonSerializerOptions JsonOptions = new()
+        {
+            WriteIndented = true,
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+            DefaultIgnoreCondition = JsonIgnoreCondition.Never,
+        };
+
+        /// <summary>The ROM the agent plays.</summary>
+        public string RomPath { get; set; } = "";
+
+        // Environment
+
+        /// <summary>Games played side by side; each one is a separate emulated NES.</summary>
+        public int Environments { get; set; } = 32;
+
+        /// <summary>Threads stepping the emulators (0 = processor count - 2, to leave the PC usable).</summary>
+        public int EmulatorThreads { get; set; } = 0;
+
+        /// <summary>Frames each chosen action is held for; the agent decides 15 times a second.</summary>
+        public int FrameSkip { get; set; } = 4;
+
+        /// <summary>Chance the previous action is repeated instead of the new one (sticky actions add randomness to a deterministic console).</summary>
+        public double StickyActionChance { get; set; } = 0.25;
+
+        /// <summary>Agent steps before a game is powered off and started again (4500 steps x 4 frames = 5 minutes of play).</summary>
+        public int MaxEpisodeSteps { get; set; } = 4500;
+
+        /// <summary>Most frames of nothing pressed after power-on, chosen at random per game, so games don't start in lock-step.</summary>
+        public int MaxStartNoopFrames { get; set; } = 30;
+
+        // Rollouts and PPO
+
+        /// <summary>Steps each game takes between updates of the networks.</summary>
+        public int RolloutSteps { get; set; } = 128;
+
+        public int Epochs { get; set; } = 4;
+
+        public int Minibatches { get; set; } = 4;
+
+        public double LearningRate { get; set; } = 1e-4;
+
+        /// <summary>Discount for curiosity rewards.</summary>
+        public double Gamma { get; set; } = 0.99;
+
+        public double GaeLambda { get; set; } = 0.95;
+
+        public double ClipRange { get; set; } = 0.1;
+
+        public double EntropyCoefficient { get; set; } = 0.001;
+
+        public double ValueCoefficient { get; set; } = 0.5;
+
+        public double MaxGradientNorm { get; set; } = 0.5;
+
+        /// <summary>Share of each rollout the curiosity predictor trains on (the paper uses 32 / environments).</summary>
+        public double PredictorUpdateProportion { get; set; } = 1.0;
+
+        /// <summary>Steps per game of random play before training, to measure what screens look like for normalization.</summary>
+        public int ObservationNormalizationSteps { get; set; } = 128;
+
+        // Bookkeeping
+
+        /// <summary>Updates between checkpoints.</summary>
+        public int CheckpointEvery { get; set; } = 10;
+
+        /// <summary>Updates between screenshots of the games in progress.</summary>
+        public int SnapshotEvery { get; set; } = 1;
+
+        /// <summary>Total agent steps (over all games) to train for; 0 = until stopped.</summary>
+        public long MaxTotalSteps { get; set; } = 0;
+
+        public int Seed { get; set; } = 1;
+
+        /// <summary>"cuda" or "cpu".</summary>
+        public string Device { get; set; } = "cuda";
+
+        public int ResolvedEmulatorThreads => this.EmulatorThreads > 0 ? this.EmulatorThreads : Math.Max(1, Environment.ProcessorCount - 2);
+
+        public void Save(string path) => File.WriteAllText(path, JsonSerializer.Serialize(this, JsonOptions));
+
+        public static TrainingConfig Load(string path)
+            => JsonSerializer.Deserialize<TrainingConfig>(File.ReadAllText(path), JsonOptions)
+               ?? throw new InvalidDataException($"{path} holds no training settings.");
+    }
+}

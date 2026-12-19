@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>MICE.ML</AssemblyName>
+    <RootNamespace>MICE.ML</RootNamespace>
+    <Optimize>true</Optimize>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- Not server GC: with it, the first CUDA convolution in libtorch hangs forever (seen with TorchSharp 0.107.0). -->
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- .NET bindings to PyTorch's libtorch with the CUDA build for Windows (MIT licence). -->
+    <PackageReference Include="TorchSharp-cuda-windows" Version="0.107.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\MICE.NES\MICE.Nintendo.csproj" />
+  </ItemGroup>
+
+</Project>

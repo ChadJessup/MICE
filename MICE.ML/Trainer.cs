@@ -1,0 +1,631 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Globalization;
+using System.Text.Json;
+using TorchSharp;
+using TorchSharp.Modules;
+using static TorchSharp.torch;
+
+namespace MICE.ML
+{
+    /// <summary>
+    /// Trains an agent to play a NES game with nothing but curiosity: proximal policy optimization (PPO) on the reward
+    /// from random network distillation (RND), with the curiosity treated as never-ending (a game running out of time
+    /// doesn't stop the agent from expecting more novelty later).
+    ///
+    /// A run lives in one folder: config.json (settings), status.json (live progress), metrics.csv (one row per update),
+    /// snapshot.png (the first four games as they are now) and checkpoint/ (networks and statistics to resume from).
+    /// Creating a file named "stop" in the folder (or Ctrl+C) makes it save and stop at the end of the current step.
+    /// </summary>
+    public sealed class Trainer : IDisposable
+    {
+        private const string CheckpointFolder = "checkpoint";
+
+        private readonly TrainingConfig config;
+        private readonly string runFolder;
+        private readonly Device device;
+        private readonly NesEnvironment[] environments;
+        private readonly PolicyNetwork policy;
+        private readonly CuriosityNetworks curiosity;
+        private readonly Adam optimizer;
+        private readonly List<Parameter> trainedParameters;
+
+        private readonly RunningMeanStd observationStats = new(NesEnvironment.FramePixels);
+        private readonly RunningMeanStd rewardStats = new(1);
+        private readonly double[] discountedCuriosity;
+        private readonly ConcurrentDictionary<ulong, byte> distinctScreens = new();
+        private readonly TrainingStatus status;
+        private readonly int stepsPerUpdate;
+
+        private volatile bool stopRequested;
+        private double previousTrainingHours;
+        private long totalFramesAtStart;
+
+        public Trainer(TrainingConfig config, string runFolder)
+        {
+            this.config = config;
+            this.runFolder = runFolder;
+            Directory.CreateDirectory(runFolder);
+
+            torch.manual_seed(config.Seed);
+            if (config.Device == "cuda" && !torch.cuda.is_available())
+            {
+                Console.WriteLine("CUDA is not available, training on the CPU.");
+                config.Device = "cpu";
+            }
+
+            this.device = torch.device(config.Device);
+
+            var rom = File.ReadAllBytes(config.RomPath);
+            this.environments = new NesEnvironment[config.Environments];
+            Parallel.For(0, config.Environments, this.ParallelOptions, i => this.environments[i] = new NesEnvironment(rom, config, config.Seed * 1000 + i));
+
+            this.policy = new PolicyNetwork(NesEnvironment.Actions.Length);
+            this.curiosity = new CuriosityNetworks();
+            // Saved networks are loaded here, before the optimizer exists: loading swaps in new parameter tensors.
+            var checkpoint = Path.Combine(runFolder, CheckpointFolder);
+            if (File.Exists(Path.Combine(checkpoint, "state.json")))
+            {
+                this.policy.load(Path.Combine(checkpoint, "policy.bin"));
+                this.curiosity.load(Path.Combine(checkpoint, "curiosity.bin"));
+                this.curiosity.FreezeTarget();
+            }
+
+            this.policy.to(this.device);
+            this.curiosity.to(this.device);
+
+            this.trainedParameters = [.. this.policy.parameters(), .. this.curiosity.PredictorParameters];
+            this.optimizer = torch.optim.Adam(this.trainedParameters, config.LearningRate);
+
+            this.discountedCuriosity = new double[config.Environments];
+            this.stepsPerUpdate = config.RolloutSteps * config.Environments;
+            this.status = new TrainingStatus
+            {
+                RomPath = config.RomPath,
+                Device = config.Device,
+                StartedUtc = DateTime.UtcNow,
+            };
+        }
+
+        private ParallelOptions ParallelOptions => new() { MaxDegreeOfParallelism = this.config.ResolvedEmulatorThreads };
+
+        private string StatusPath => Path.Combine(this.runFolder, "status.json");
+
+        public void RequestStop() => this.stopRequested = true;
+
+        public void Run()
+        {
+            bool resumed = this.TryLoadCheckpoint();
+            this.totalFramesAtStart = this.status.TotalFrames;
+            this.status.State = "running";
+            this.status.Error = null;
+
+            if (!resumed)
+            {
+                this.status.State = "measuring screens";
+                this.status.UpdatedUtc = DateTime.UtcNow;
+                this.status.Save(this.StatusPath);
+                this.InitializeObservationStats();
+                this.status.State = "running";
+            }
+
+            var clock = Stopwatch.StartNew();
+            var updateClock = new Stopwatch();
+            int n = this.config.Environments, steps = this.config.RolloutSteps;
+
+            // Rollout storage: the observations of steps 0..T (T+1 is the one after the last action).
+            var observations = new byte[steps + 1][];
+            for (int t = 0; t <= steps; t++)
+            {
+                observations[t] = new byte[n * NesEnvironment.ObservationLength];
+            }
+
+            var actions = new long[steps * n];
+            var logProbs = new float[steps * n];
+            var values = new float[(steps + 1) * n];
+
+            while (!this.ShouldStop())
+            {
+                updateClock.Restart();
+                long framesBefore = this.environments.Sum(e => e.FramesRun);
+                long screensBefore = this.distinctScreens.Count;
+                var actionCounts = new long[NesEnvironment.Actions.Length];
+
+                // 1. Play: every game takes RolloutSteps steps with the current policy.
+                for (int t = 0; t < steps && !this.ShouldStop(); t++)
+                {
+                    this.CopyObservations(observations[t]);
+                    var chosen = this.Act(observations[t], values.AsSpan(t * n, n), logProbs.AsSpan(t * n, n));
+                    chosen.CopyTo(actions, t * n);
+                    foreach (var a in chosen)
+                    {
+                        actionCounts[a]++;
+                    }
+
+                    Parallel.For(0, n, this.ParallelOptions, i =>
+                    {
+                        var environment = this.environments[i];
+                        if (environment.Step((int)chosen[i]))
+                        {
+                            Interlocked.Increment(ref this.episodesFinishedThisUpdate);
+                        }
+
+                        this.distinctScreens.TryAdd(environment.CoarseKey(), 0);
+                    });
+                }
+
+                if (this.ShouldStop())
+                {
+                    // A partial rollout isn't trained on; the last checkpoint stays as it was, with this session's time added.
+                    break;
+                }
+
+                this.CopyObservations(observations[steps]);
+                this.Act(observations[steps], values.AsSpan(steps * n, n), new float[n]);
+
+                // 2. Learn from it.
+                var result = this.Learn(observations, actions, logProbs, values);
+
+                // 3. Report.
+                this.status.Updates++;
+                this.status.TotalSteps += this.stepsPerUpdate;
+                long frames = this.environments.Sum(e => e.FramesRun);
+                this.status.TotalFrames += frames - framesBefore;
+                this.status.PlayHours = this.status.TotalFrames / 60.0988 / 3600.0;
+                this.status.FramesPerSecond = (frames - framesBefore) / updateClock.Elapsed.TotalSeconds;
+                this.status.EpisodesFinished += Interlocked.Exchange(ref this.episodesFinishedThisUpdate, 0);
+                this.status.DistinctScreens = this.distinctScreens.Count;
+                this.status.NewScreensLastUpdate = this.distinctScreens.Count - screensBefore;
+                this.status.MeanCuriosity = result.MeanCuriosity;
+                this.status.PredictorLoss = result.PredictorLoss;
+                this.status.PolicyLoss = result.PolicyLoss;
+                this.status.ValueLoss = result.ValueLoss;
+                this.status.Entropy = result.Entropy;
+                this.status.ClipFraction = result.ClipFraction;
+                this.status.ActionShare = Enumerable.Range(0, actionCounts.Length)
+                    .ToDictionary(a => ActionName(a), a => Math.Round(actionCounts[a] / (double)this.stepsPerUpdate, 4));
+                this.status.TrainingHours = this.previousTrainingHours + clock.Elapsed.TotalHours;
+
+                if (this.status.Updates % this.config.SnapshotEvery == 0)
+                {
+                    this.WriteSnapshot();
+                }
+
+                if (this.status.Updates % this.config.CheckpointEvery == 0)
+                {
+                    this.SaveCheckpoint();
+                }
+
+                this.status.UpdatedUtc = DateTime.UtcNow;
+                this.status.Save(this.StatusPath);
+                this.AppendMetrics();
+
+                Console.WriteLine(
+                    $"{DateTime.Now:HH:mm:ss} update {this.status.Updates}  steps {this.status.TotalSteps:N0}  " +
+                    $"{this.status.FramesPerSecond:F0} fps  screens {this.status.DistinctScreens:N0} (+{this.status.NewScreensLastUpdate})  " +
+                    $"curiosity {result.MeanCuriosity:G3}  predictor {result.PredictorLoss:G3}  entropy {result.Entropy:F2}");
+
+                if (this.config.MaxTotalSteps > 0 && this.status.TotalSteps >= this.config.MaxTotalSteps)
+                {
+                    Console.WriteLine("Reached the step limit.");
+                    break;
+                }
+            }
+
+            this.status.TrainingHours = this.previousTrainingHours + clock.Elapsed.TotalHours;
+            this.SaveCheckpoint();
+            this.WriteSnapshot();
+            this.status.State = "stopped";
+            this.status.UpdatedUtc = DateTime.UtcNow;
+            this.status.Save(this.StatusPath);
+
+            var stopFile = Path.Combine(this.runFolder, "stop");
+            if (File.Exists(stopFile))
+            {
+                File.Delete(stopFile);
+            }
+
+            Console.WriteLine($"Stopped after update {this.status.Updates}; checkpoint saved.");
+        }
+
+        public void MarkFailed(Exception exception)
+        {
+            this.status.State = "failed";
+            this.status.Error = exception.ToString();
+            this.status.UpdatedUtc = DateTime.UtcNow;
+            this.status.Save(this.StatusPath);
+        }
+
+        private long episodesFinishedThisUpdate;
+
+        private bool ShouldStop() => this.stopRequested || File.Exists(Path.Combine(this.runFolder, "stop"));
+
+        private void CopyObservations(byte[] destination)
+        {
+            for (int i = 0; i < this.environments.Length; i++)
+            {
+                this.environments[i].Observation.CopyTo(destination, i * NesEnvironment.ObservationLength);
+            }
+        }
+
+        /// <summary>
+        /// Picks an action for each game from the policy, filling in the value guesses and the chosen actions' log-probabilities.
+        /// </summary>
+        private long[] Act(byte[] observations, Span<float> values, Span<float> logProbs)
+        {
+            using var scope = torch.NewDisposeScope();
+            using var noGrad = torch.no_grad();
+
+            int n = this.environments.Length;
+            var input = this.ToInput(observations, n);
+            var (logits, value) = this.policy.forward(input);
+            var logSoftmax = logits.log_softmax(-1);
+            var chosen = torch.multinomial(logSoftmax.exp(), 1);
+            var chosenLogProbs = logSoftmax.gather(1, chosen).squeeze(-1);
+
+            value.to(torch.float32).cpu().data<float>().CopyTo(values);
+            chosenLogProbs.cpu().data<float>().CopyTo(logProbs);
+            return chosen.squeeze(-1).cpu().data<long>().ToArray();
+        }
+
+        private Tensor ToInput(byte[] observations, int count)
+            => torch.tensor(observations, [count, NesEnvironment.StackedFrames, NesEnvironment.Size, NesEnvironment.Size], device: this.device)
+                .to(torch.float32).div_(255.0f);
+
+        private readonly record struct LearnResult(double MeanCuriosity, double PredictorLoss, double PolicyLoss, double ValueLoss, double Entropy, double ClipFraction);
+
+        private LearnResult Learn(byte[][] observations, long[] actions, float[] oldLogProbs, float[] values)
+        {
+            int n = this.environments.Length, steps = this.config.RolloutSteps, total = steps * n;
+            using var scope = torch.NewDisposeScope();
+
+            // The screens each action led to (newest frame of the next observation), normalized by what screens usually look like.
+            var nextFrames = new byte[total * NesEnvironment.FramePixels];
+            for (int t = 0; t < steps; t++)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    Buffer.BlockCopy(
+                        observations[t + 1], i * NesEnvironment.ObservationLength + (NesEnvironment.StackedFrames - 1) * NesEnvironment.FramePixels,
+                        nextFrames, (t * n + i) * NesEnvironment.FramePixels,
+                        NesEnvironment.FramePixels);
+                }
+            }
+
+            var mean = torch.tensor(this.observationStats.Mean.Select(m => (float)m).ToArray(), [1, 1, NesEnvironment.Size, NesEnvironment.Size], device: this.device);
+            var std = torch.tensor(this.observationStats.Variance.Select(v => (float)Math.Sqrt(v + 1e-8)).ToArray(), [1, 1, NesEnvironment.Size, NesEnvironment.Size], device: this.device);
+            var normalizedNext = torch.tensor(nextFrames, [total, 1, NesEnvironment.Size, NesEnvironment.Size], device: this.device)
+                .to(torch.float32).sub_(mean).div_(std).clamp_(-5, 5);
+
+            // Curiosity: how badly the predictor guesses the target's output for each new screen.
+            var curiosityRewards = new float[total];
+            using (torch.no_grad())
+            {
+                const int chunk = 2048;
+                for (int start = 0; start < total; start += chunk)
+                {
+                    int length = Math.Min(chunk, total - start);
+                    using var error = this.curiosity.forward(normalizedNext.narrow(0, start, length));
+                    error.cpu().data<float>().CopyTo(curiosityRewards.AsSpan(start, length));
+                }
+            }
+
+            double meanCuriosity = curiosityRewards.Average();
+
+            // Scale curiosity by the spread of its discounted sum, so its size stays steady as the agent gets used to things.
+            var discounted = new float[total];
+            for (int t = 0; t < steps; t++)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    this.discountedCuriosity[i] = this.discountedCuriosity[i] * this.config.Gamma + curiosityRewards[t * n + i];
+                    discounted[t * n + i] = (float)this.discountedCuriosity[i];
+                }
+            }
+
+            this.rewardStats.Update(discounted, total);
+            var rewardScale = (float)Math.Sqrt(this.rewardStats.Variance[0] + 1e-8);
+
+            // Advantages (generalized advantage estimation), never cut off at the end of a game.
+            var advantages = new float[total];
+            var returns = new float[total];
+            var lastAdvantage = new float[n];
+            for (int t = steps - 1; t >= 0; t--)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    int k = t * n + i;
+                    float reward = curiosityRewards[k] / rewardScale;
+                    float delta = reward + (float)this.config.Gamma * values[(t + 1) * n + i] - values[k];
+                    lastAdvantage[i] = delta + (float)(this.config.Gamma * this.config.GaeLambda) * lastAdvantage[i];
+                    advantages[k] = lastAdvantage[i];
+                    returns[k] = advantages[k] + values[k];
+                }
+            }
+
+            float advantageMean = advantages.Average();
+            float advantageStd = (float)Math.Sqrt(advantages.Select(a => (a - advantageMean) * (a - advantageMean)).Average() + 1e-8);
+            for (int k = 0; k < total; k++)
+            {
+                advantages[k] = (advantages[k] - advantageMean) / advantageStd;
+            }
+
+            // Everything the update needs, on the GPU.
+            var allObservations = new byte[total * NesEnvironment.ObservationLength];
+            for (int t = 0; t < steps; t++)
+            {
+                Buffer.BlockCopy(observations[t], 0, allObservations, t * n * NesEnvironment.ObservationLength, n * NesEnvironment.ObservationLength);
+            }
+
+            var observationTensor = torch.tensor(allObservations, [total, NesEnvironment.StackedFrames, NesEnvironment.Size, NesEnvironment.Size], device: this.device);
+            var actionTensor = torch.tensor(actions, device: this.device);
+            var oldLogProbTensor = torch.tensor(oldLogProbs, device: this.device);
+            var advantageTensor = torch.tensor(advantages, device: this.device);
+            var returnTensor = torch.tensor(returns, device: this.device);
+
+            int minibatch = total / this.config.Minibatches;
+            double policyLossSum = 0, valueLossSum = 0, entropySum = 0, predictorLossSum = 0, clipSum = 0;
+            int batches = 0;
+
+            this.policy.train();
+            this.curiosity.train();
+            for (int epoch = 0; epoch < this.config.Epochs; epoch++)
+            {
+                var order = torch.randperm(total, device: this.device);
+                for (int start = 0; start + minibatch <= total; start += minibatch)
+                {
+                    using var batchScope = torch.NewDisposeScope();
+                    var index = order.narrow(0, start, minibatch);
+
+                    var input = observationTensor.index_select(0, index).to(torch.float32).div_(255.0f);
+                    var (logits, value) = this.policy.forward(input);
+                    var logSoftmax = logits.log_softmax(-1);
+                    var newLogProbs = logSoftmax.gather(1, actionTensor.index_select(0, index).unsqueeze(-1)).squeeze(-1);
+                    var entropy = -(logSoftmax.exp() * logSoftmax).sum(-1).mean();
+
+                    var ratio = (newLogProbs - oldLogProbTensor.index_select(0, index)).exp();
+                    var advantage = advantageTensor.index_select(0, index);
+                    var clipped = ratio.clamp(1 - this.config.ClipRange, 1 + this.config.ClipRange);
+                    var policyLoss = -torch.minimum(ratio * advantage, clipped * advantage).mean();
+                    var valueLoss = (value - returnTensor.index_select(0, index)).pow(2).mean();
+
+                    // The predictor learns from a share of the screens only, so it doesn't get used to them too fast.
+                    var predictorError = this.curiosity.forward(normalizedNext.index_select(0, index));
+                    var mask = (torch.rand(minibatch, device: this.device) < this.config.PredictorUpdateProportion).to(torch.float32);
+                    var predictorLoss = (predictorError * mask).sum() / mask.sum().clamp_min(1.0);
+
+                    var loss = policyLoss + this.config.ValueCoefficient * valueLoss - this.config.EntropyCoefficient * entropy + predictorLoss;
+
+                    this.optimizer.zero_grad();
+                    loss.backward();
+                    torch.nn.utils.clip_grad_norm_(this.trainedParameters, this.config.MaxGradientNorm);
+                    this.optimizer.step();
+
+                    policyLossSum += policyLoss.item<float>();
+                    valueLossSum += valueLoss.item<float>();
+                    entropySum += entropy.item<float>();
+                    predictorLossSum += predictorLoss.item<float>();
+                    clipSum += ((ratio - 1).abs() > this.config.ClipRange).to(torch.float32).mean().item<float>();
+                    batches++;
+                }
+            }
+
+            // Learn what screens look like from this rollout, for the next one's normalization.
+            this.observationStats.Update(ToFloats(nextFrames), total);
+
+            return new LearnResult(meanCuriosity, predictorLossSum / batches, policyLossSum / batches, valueLossSum / batches, entropySum / batches, clipSum / batches);
+        }
+
+        /// <summary>
+        /// Plays at random for a while to learn what screens usually look like, so the curiosity networks see normalized input from the start.
+        /// </summary>
+        private void InitializeObservationStats()
+        {
+            int n = this.environments.Length;
+            var random = new Random(this.config.Seed);
+            var frames = new byte[n * NesEnvironment.FramePixels];
+            Console.WriteLine($"Playing {this.config.ObservationNormalizationSteps} random steps per game to measure screens...");
+
+            for (int step = 0; step < this.config.ObservationNormalizationSteps && !this.ShouldStop(); step++)
+            {
+                var chosen = Enumerable.Range(0, n).Select(_ => random.Next(NesEnvironment.Actions.Length)).ToArray();
+                Parallel.For(0, n, this.ParallelOptions, i =>
+                {
+                    this.environments[i].Step(chosen[i]);
+                    this.environments[i].LatestFrame.CopyTo(frames.AsSpan(i * NesEnvironment.FramePixels));
+                    this.distinctScreens.TryAdd(this.environments[i].CoarseKey(), 0);
+                });
+
+                this.observationStats.Update(ToFloats(frames), n);
+            }
+
+            this.status.TotalFrames += this.environments.Sum(e => e.FramesRun);
+        }
+
+        private static float[] ToFloats(byte[] bytes)
+        {
+            var floats = new float[bytes.Length];
+            for (int i = 0; i < bytes.Length; i++)
+            {
+                floats[i] = bytes[i];
+            }
+
+            return floats;
+        }
+
+        private void WriteSnapshot()
+        {
+            var path = Path.Combine(this.runFolder, "snapshot.png");
+            var screens = this.environments.Take(4).Select(e => (byte[])e.Screen.Clone()).ToList();
+            PngWriter.WriteScreens(path, screens, 2);
+            this.status.Snapshot = path;
+        }
+
+        private void AppendMetrics()
+        {
+            var path = Path.Combine(this.runFolder, "metrics.csv");
+            if (!File.Exists(path))
+            {
+                File.WriteAllText(path, "utc,update,total_steps,total_frames,fps,distinct_screens,new_screens,mean_curiosity,predictor_loss,policy_loss,value_loss,entropy,clip_fraction" + Environment.NewLine);
+            }
+
+            var s = this.status;
+            var line = string.Join(",",
+                s.UpdatedUtc.ToString("o", CultureInfo.InvariantCulture), s.Updates, s.TotalSteps, s.TotalFrames,
+                s.FramesPerSecond.ToString("F1", CultureInfo.InvariantCulture), s.DistinctScreens, s.NewScreensLastUpdate,
+                s.MeanCuriosity.ToString("G6", CultureInfo.InvariantCulture), s.PredictorLoss.ToString("G6", CultureInfo.InvariantCulture),
+                s.PolicyLoss.ToString("G6", CultureInfo.InvariantCulture), s.ValueLoss.ToString("G6", CultureInfo.InvariantCulture),
+                s.Entropy.ToString("F4", CultureInfo.InvariantCulture), s.ClipFraction.ToString("F4", CultureInfo.InvariantCulture));
+            File.AppendAllText(path, line + Environment.NewLine);
+        }
+
+        private sealed class CheckpointState
+        {
+            public long Updates { get; set; }
+
+            public long TotalSteps { get; set; }
+
+            public long TotalFrames { get; set; }
+
+            public long EpisodesFinished { get; set; }
+
+            public double TrainingHours { get; set; }
+
+            public DateTime StartedUtc { get; set; }
+
+            public double[] ObservationMean { get; set; } = [];
+
+            public double[] ObservationVariance { get; set; } = [];
+
+            public double ObservationCount { get; set; }
+
+            public double RewardMean { get; set; }
+
+            public double RewardVariance { get; set; }
+
+            public double RewardCount { get; set; }
+
+            public double[] DiscountedCuriosity { get; set; } = [];
+        }
+
+        /// <summary>
+        /// Saves into checkpoint.tmp and then swaps it in, so a crash mid-save leaves the previous checkpoint whole.
+        /// The games themselves aren't saved: a resumed run starts them again from power-on.
+        /// </summary>
+        private void SaveCheckpoint()
+        {
+            var final = Path.Combine(this.runFolder, CheckpointFolder);
+            var temp = final + ".tmp";
+            var previous = final + ".previous";
+            if (Directory.Exists(temp))
+            {
+                Directory.Delete(temp, true);
+            }
+
+            Directory.CreateDirectory(temp);
+            this.policy.save(Path.Combine(temp, "policy.bin"));
+            this.curiosity.save(Path.Combine(temp, "curiosity.bin"));
+            this.optimizer.save_state_dict(Path.Combine(temp, "optimizer.bin"));
+
+            var state = new CheckpointState
+            {
+                Updates = this.status.Updates,
+                TotalSteps = this.status.TotalSteps,
+                TotalFrames = this.status.TotalFrames,
+                EpisodesFinished = this.status.EpisodesFinished,
+                TrainingHours = this.status.TrainingHours,
+                StartedUtc = this.status.StartedUtc,
+                ObservationMean = this.observationStats.Mean,
+                ObservationVariance = this.observationStats.Variance,
+                ObservationCount = this.observationStats.Count,
+                RewardMean = this.rewardStats.Mean[0],
+                RewardVariance = this.rewardStats.Variance[0],
+                RewardCount = this.rewardStats.Count,
+                DiscountedCuriosity = this.discountedCuriosity,
+            };
+            File.WriteAllText(Path.Combine(temp, "state.json"), JsonSerializer.Serialize(state, TrainingConfig.JsonOptions));
+
+            using (var writer = new BinaryWriter(File.Create(Path.Combine(temp, "screens.bin"))))
+            {
+                foreach (var key in this.distinctScreens.Keys)
+                {
+                    writer.Write(key);
+                }
+            }
+
+            if (Directory.Exists(previous))
+            {
+                Directory.Delete(previous, true);
+            }
+
+            if (Directory.Exists(final))
+            {
+                Directory.Move(final, previous);
+            }
+
+            Directory.Move(temp, final);
+            this.status.LastCheckpoint = final;
+        }
+
+        private bool TryLoadCheckpoint()
+        {
+            var folder = Path.Combine(this.runFolder, CheckpointFolder);
+            if (!File.Exists(Path.Combine(folder, "state.json")))
+            {
+                return false;
+            }
+
+            // TorchSharp's Adam makes its per-parameter state on the first step, and can't load into a state it hasn't
+            // made yet. A step with all-zero gradients makes it without moving any weight; the load then replaces it.
+            using (var scope = torch.NewDisposeScope())
+            {
+                this.optimizer.zero_grad();
+                var zero = this.trainedParameters.Select(p => p.sum()).Aggregate((a, b) => a + b) * 0;
+                zero.backward();
+                this.optimizer.step();
+            }
+
+            this.optimizer.load_state_dict(Path.Combine(folder, "optimizer.bin"));
+
+            var state = JsonSerializer.Deserialize<CheckpointState>(File.ReadAllText(Path.Combine(folder, "state.json")), TrainingConfig.JsonOptions)!;
+            this.status.Updates = state.Updates;
+            this.status.TotalSteps = state.TotalSteps;
+            this.status.TotalFrames = state.TotalFrames;
+            this.status.EpisodesFinished = state.EpisodesFinished;
+            this.status.StartedUtc = state.StartedUtc;
+            this.previousTrainingHours = state.TrainingHours;
+            this.observationStats.Mean = state.ObservationMean;
+            this.observationStats.Variance = state.ObservationVariance;
+            this.observationStats.Count = state.ObservationCount;
+            this.rewardStats.Mean[0] = state.RewardMean;
+            this.rewardStats.Variance[0] = state.RewardVariance;
+            this.rewardStats.Count = state.RewardCount;
+            Array.Copy(state.DiscountedCuriosity, this.discountedCuriosity, Math.Min(state.DiscountedCuriosity.Length, this.discountedCuriosity.Length));
+
+            using (var reader = new BinaryReader(File.OpenRead(Path.Combine(folder, "screens.bin"))))
+            {
+                while (reader.BaseStream.Position < reader.BaseStream.Length)
+                {
+                    this.distinctScreens.TryAdd(reader.ReadUInt64(), 0);
+                }
+            }
+
+            this.status.LastCheckpoint = folder;
+            Console.WriteLine($"Resumed from update {state.Updates} ({state.TotalSteps:N0} steps).");
+            return true;
+        }
+
+        private static string ActionName(int action)
+        {
+            var buttons = NesEnvironment.Actions[action];
+            return buttons == 0 ? "None" : buttons.ToString().Replace(", ", "+");
+        }
+
+        public void Dispose()
+        {
+            this.optimizer.Dispose();
+            this.policy.Dispose();
+            this.curiosity.Dispose();
+        }
+    }
+}
