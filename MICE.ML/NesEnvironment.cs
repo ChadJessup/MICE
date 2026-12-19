@@ -39,6 +39,7 @@ namespace MICE.ML
         private readonly byte[] previousFrame = new byte[FramePixels];
         private readonly byte[] lastFrame = new byte[FramePixels];
         private readonly ProgressTracker? progress;
+        private readonly GameProfile? profile;
         private int lastAction;
 
         public NesEnvironment(byte[] rom, TrainingConfig config, int seed, GameProfile? profile = null)
@@ -46,6 +47,7 @@ namespace MICE.ML
             this.rom = rom;
             this.config = config;
             this.random = new Random(seed);
+            this.profile = profile;
             this.progress = profile == null ? null : new ProgressTracker(profile);
             this.Reset();
         }
@@ -137,7 +139,13 @@ namespace MICE.ML
             }
 
             this.lastAction = action;
-            this.machine.SetButtons(Actions[action]);
+            var buttons = Actions[action];
+            if (this.profile != null)
+            {
+                buttons = this.profile.AllowedButtons(this.machine.RAM, buttons);
+            }
+
+            this.machine.SetButtons(buttons);
 
             var skip = Math.Max(1, this.config.FrameSkip);
             for (int f = 0; f < skip; f++)

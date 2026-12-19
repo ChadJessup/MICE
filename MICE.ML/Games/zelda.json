@@ -1,12 +1,22 @@
 {
   "name": "The Legend of Zelda (USA)",
-  "notes": "RAM addresses from https://datacrystal.tcrf.net/wiki/The_Legend_of_Zelda/RAM_map, checked against MICE with the probe command. Terms only count during normal play (game mode $0012 = 5), so menus and the name screen don't count as progress.",
+  "notes": "RAM addresses from https://datacrystal.tcrf.net/wiki/The_Legend_of_Zelda/RAM_map, checked against MICE with the probe command. Terms only count during normal play (game mode $0012 = 5), so menus and the name screen don't count as progress. $00E0 = 1 while Select-paused and $00E1 is non-zero while the item screen opens or is open (both checked with the probe). Select is blocked during play (pausing hides Link from damage); Start too until Link owns a B item, so the item screen only opens once there is something to choose. Switching items pays when play resumes with a newly selected item ($0656, the item cursor, only moves to owned items).",
+  "blockedButtons": [
+    {
+      "buttons": [ "Select" ],
+      "when": [ "0x0012=5" ]
+    },
+    {
+      "buttons": [ "Start" ],
+      "when": [ "0x0012=5", "0x0674=0", "0x0675=0", "0x0658=0", "0x065A=0", "0x065B=0", "0x065C=0", "0x065D=0", "0x065E=0", "0x065F=0", "0x0666=0" ]
+    }
+  ],
   "terms": [
     {
       "name": "Screens and rooms visited",
       "kind": "Visit",
       "addresses": [ "0x0010", "0x00EB" ],
-      "reward": 0.2,
+      "reward": 0.5,
       "when": "0x0012=5"
     },
     {
@@ -22,7 +32,7 @@
       "kind": "Decrease",
       "addresses": [ "0x066F" ],
       "mask": "0x0F",
-      "reward": -0.3,
+      "reward": -0.05,
       "when": "0x0012=5"
     },
     {
@@ -31,6 +41,13 @@
       "addresses": [ "0x0657" ],
       "reward": 3.0,
       "when": "0x0012=5"
+    },
+    {
+      "name": "Items switched to and used in play",
+      "kind": "Visit",
+      "addresses": [ "0x0656" ],
+      "reward": 0.5,
+      "when": "0x0012=5;0x00E0=0;0x00E1=0"
     },
     {
       "name": "Triforce pieces",

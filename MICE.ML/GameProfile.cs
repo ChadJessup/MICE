@@ -1,3 +1,4 @@
+using MICE.Nintendo.Components;
 using System.Globalization;
 using System.Numerics;
 using System.Text.Json;
@@ -17,6 +18,12 @@ namespace MICE.ML
 
         public List<ProgressTerm> Terms { get; set; } = [];
 
+        /// <summary>
+        /// Buttons the agent can't press while given RAM conditions hold, e.g. a pause button during play (pausing is
+        /// a safe place to hide from damage). The rest of a blocked combination is still pressed.
+        /// </summary>
+        public List<ButtonBlock> BlockedButtons { get; set; } = [];
+
         public static GameProfile Load(string path)
         {
             var profile = JsonSerializer.Deserialize<GameProfile>(File.ReadAllText(path), TrainingConfig.JsonOptions)
@@ -26,7 +33,68 @@ namespace MICE.ML
                 term.Validate(path);
             }
 
+            foreach (var block in profile.BlockedButtons)
+            {
+                block.Validate(path);
+            }
+
             return profile;
+        }
+
+        /// <summary>
+        /// Takes out of <paramref name="buttons"/> whatever is blocked in the state <paramref name="ram"/> shows.
+        /// </summary>
+        public NESInputs AllowedButtons(ReadOnlySpan<byte> ram, NESInputs buttons)
+        {
+            foreach (var block in this.BlockedButtons)
+            {
+                if (block.Applies(ram))
+                {
+                    buttons &= ~block.Mask;
+                }
+            }
+
+            return buttons;
+        }
+    }
+
+    /// <summary>
+    /// Buttons blocked while every condition holds. A condition is "address=values", e.g. "0x0012=5" or "0x0674=0".
+    /// </summary>
+    public sealed class ButtonBlock
+    {
+        public List<NESInputs> Buttons { get; set; } = [];
+
+        public List<string> When { get; set; } = [];
+
+        [JsonIgnore]
+        internal NESInputs Mask { get; private set; }
+
+        [JsonIgnore]
+        private List<(int Address, HashSet<int> Values)> conditions = [];
+
+        internal void Validate(string path)
+        {
+            if (this.Buttons.Count == 0 || this.When.Count == 0)
+            {
+                throw new InvalidDataException($"{path}: each blocked-buttons entry needs buttons and conditions.");
+            }
+
+            this.Mask = this.Buttons.Aggregate((NESInputs)0, (m, b) => m | b);
+            this.conditions = this.When.Select(ProgressTerm.ParseCondition).ToList();
+        }
+
+        internal bool Applies(ReadOnlySpan<byte> ram)
+        {
+            foreach (var (address, values) in this.conditions)
+            {
+                if (!values.Contains(ram[address]))
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
     }
 
@@ -63,8 +131,8 @@ namespace MICE.ML
         public double Reward { get; set; }
 
         /// <summary>
-        /// Only score this term while this condition holds, written "0x0012=5" or "0x0012=5,7" (address = allowed values).
-        /// Keeps title screens and menus from counting as progress.
+        /// Only score this term while these conditions hold, written "0x0012=5" or "0x0012=5,7" (address = allowed values);
+        /// several are separated by ';' and must all hold. Keeps title screens and menus from counting as progress.
         /// </summary>
         public string? When { get; set; }
 
@@ -78,10 +146,7 @@ namespace MICE.ML
         internal int Shift { get; private set; }
 
         [JsonIgnore]
-        internal int WhenAddress { get; private set; } = -1;
-
-        [JsonIgnore]
-        internal HashSet<int> WhenValues { get; private set; } = [];
+        internal List<(int Address, HashSet<int> Values)> Conditions { get; private set; } = [];
 
         internal void Validate(string path)
         {
@@ -101,15 +166,38 @@ namespace MICE.ML
 
             if (!string.IsNullOrWhiteSpace(this.When))
             {
-                var parts = this.When.Split('=', 2);
-                this.WhenAddress = ParseNumber(parts[0]);
-                this.WhenValues = parts[1].Split(',').Select(v => ParseNumber(v.Trim())).ToHashSet();
+                this.Conditions = this.When.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(ParseCondition).ToList();
             }
+        }
+
+        /// <summary>
+        /// Parses "address=value,value" into the address and the allowed values.
+        /// </summary>
+        internal static (int Address, HashSet<int> Values) ParseCondition(string condition)
+        {
+            var parts = condition.Split('=', 2);
+            if (parts.Length != 2)
+            {
+                throw new InvalidDataException($"'{condition}' isn't a condition like 0x0012=5.");
+            }
+
+            return (ParseNumber(parts[0]), parts[1].Split(',').Select(v => ParseNumber(v.Trim())).ToHashSet());
         }
 
         internal int Read(ReadOnlySpan<byte> ram) => (ram[this.ParsedAddresses[0]] & this.ParsedMask) >> this.Shift;
 
-        internal bool Applies(ReadOnlySpan<byte> ram) => this.WhenAddress < 0 || this.WhenValues.Contains(ram[this.WhenAddress]);
+        internal bool Applies(ReadOnlySpan<byte> ram)
+        {
+            foreach (var (address, values) in this.Conditions)
+            {
+                if (!values.Contains(ram[address]))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
 
         private static int ParseNumber(string text)
         {

@@ -27,7 +27,7 @@ namespace MICE.ML
             var picturesPerTerm = new ConcurrentDictionary<string, int>();
             var gameModes = new ConcurrentDictionary<int, long>();
             var rewardTotals = new double[machines];
-            var watched = profile.Terms.SelectMany(t => t.ParsedAddresses.Concat(t.WhenAddress >= 0 ? [t.WhenAddress] : []))
+            var watched = profile.Terms.SelectMany(t => t.ParsedAddresses.Concat(t.Conditions.Select(c => c.Address)))
                 .Distinct().OrderBy(a => a).ToArray();
 
             Parallel.For(0, machines, m =>
