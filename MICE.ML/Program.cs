@@ -130,6 +130,25 @@ static int Status(Dictionary<string, string> options)
             Console.WriteLine($"  {name,-38} best {best,4}   now {now,4}");
         }
     }
+    if (status.ArchiveCells > 0)
+    {
+        Console.WriteLine($"Archive:          {status.ArchiveCells:N0} cells (+{status.NewCellsLastUpdate} last update), {status.ArchiveStartsLastUpdate} games started from cells last update");
+        Console.WriteLine($"  per part:       {string.Join(", ", status.CellsByFirstPart.Select(c => $"{c.Key}: {c.Value}"))}");
+        Console.WriteLine("  next to explore from:");
+        foreach (var cell in status.FrontierCells)
+        {
+            Console.WriteLine($"    {cell}");
+        }
+
+        Console.WriteLine("  most progress:");
+        foreach (var cell in status.BestCells)
+        {
+            Console.WriteLine($"    {cell}");
+        }
+
+        Console.WriteLine($"Frontier:         {status.Frontier}");
+    }
+
     Console.WriteLine($"Snapshot:         {status.Snapshot}");
     Console.WriteLine($"Checkpoint:       {status.LastCheckpoint}");
     if (status.Error != null)

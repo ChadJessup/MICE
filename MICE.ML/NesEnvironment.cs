@@ -32,7 +32,7 @@ namespace MICE.ML
         private static readonly int[] RowStart = BuildEdges(NESMachine.ScreenHeight);
         private static readonly int[] ColumnStart = BuildEdges(NESMachine.ScreenWidth);
 
-        private readonly NESMachine machine = new();
+        private NESMachine machine = new();
         private readonly byte[] rom;
         private readonly TrainingConfig config;
         private readonly Random random;
@@ -40,17 +40,43 @@ namespace MICE.ML
         private readonly byte[] lastFrame = new byte[FramePixels];
         private readonly ProgressTracker? progress;
         private readonly GameProfile? profile;
+        private readonly CellArchive? archive;
+        private readonly HashSet<ulong> gameCells = [];
+        private readonly int[] cellValues;
         private int lastAction;
+        private int maxSteps;
+        private double startScore;
+        private long startSteps;
+        private ulong? startCell;
 
-        public NesEnvironment(byte[] rom, TrainingConfig config, int seed, GameProfile? profile = null)
+        public NesEnvironment(byte[] rom, TrainingConfig config, int seed, GameProfile? profile = null, VisitCounts? visitCounts = null, CellArchive? archive = null)
         {
             this.rom = rom;
             this.config = config;
             this.random = new Random(seed);
             this.profile = profile;
-            this.progress = profile == null ? null : new ProgressTracker(profile);
+            this.progress = profile == null ? null : new ProgressTracker(profile, visitCounts);
+            this.archive = profile?.Cell == null ? null : archive;
+            this.cellValues = new int[profile?.Cell?.Parts.Count ?? 0];
+            this.Features = new float[profile?.StateFeatures.Count ?? 0];
+            this.machine.LoadRom(this.rom);
             this.Reset();
         }
+
+        /// <summary>
+        /// Gets the profile's state features for the current moment (empty without a profile or features).
+        /// </summary>
+        public float[] Features { get; }
+
+        /// <summary>
+        /// Gets whether the current game started from an archived cell rather than from power-on.
+        /// </summary>
+        public bool StartedFromArchive => this.startCell != null;
+
+        /// <summary>
+        /// Gets the number of games that started from an archived cell.
+        /// </summary>
+        public long ArchiveStarts { get; private set; }
 
         /// <summary>
         /// Gets the progress reward of the last step (0 without a game profile). It survives the reset that ends a game.
@@ -101,24 +127,55 @@ namespace MICE.ML
         public long FramesRun { get; private set; }
 
         /// <summary>
-        /// Starts the game again from power-on, with a fresh cartridge (so no saves carry over between games).
+        /// Starts a new game: from an archived cell (with the configured chance, once the archive has cells), or else
+        /// from power-on with a fresh cartridge (so no saves carry over between games).
         /// </summary>
         public void Reset()
         {
-            this.machine.LoadRom(this.rom);
-            this.machine.PowerOn();
-            this.machine.SetButtons(0);
             this.lastAction = 0;
             this.EpisodeSteps = 0;
             this.EpisodeReturn = 0;
             this.progress?.Reset();
+            this.gameCells.Clear();
 
-            var noops = this.random.Next(this.config.MaxStartNoopFrames + 1);
-            for (int i = 0; i < noops + 1; i++)
+            var cell = this.archive != null && this.random.NextDouble() < this.config.ArchiveStartChance ? this.archive.Choose(this.random) : null;
+            if (cell != null)
             {
+                this.machine.LoadState(cell.State);
+                this.machine.SetButtons(0);
                 this.machine.RunFrame();
                 this.FramesRun++;
+                this.startCell = cell.Key;
+                this.startScore = cell.Score;
+                this.startSteps = cell.Steps;
+                this.maxSteps = this.config.ArchiveEpisodeSteps;
+                this.gameCells.Add(cell.Key);
+                this.ArchiveStarts++;
             }
+            else
+            {
+                // A new console: powering on the same one keeps its RAM, and the game's first frames would then still
+                // read like the last game's play (and could be archived as a cell).
+                this.machine = new NESMachine();
+                this.machine.LoadRom(this.rom);
+                this.machine.PowerOn();
+                this.machine.SetButtons(0);
+                this.startCell = null;
+                this.startScore = 0;
+                this.startSteps = 0;
+                this.maxSteps = this.config.MaxEpisodeSteps;
+
+                var noops = this.random.Next(this.config.MaxStartNoopFrames + 1);
+                for (int i = 0; i < noops + 1; i++)
+                {
+                    this.machine.RunFrame();
+                    this.FramesRun++;
+                }
+            }
+
+            // The first reading only sets each term's starting point: a game from a cell is paid for what it adds.
+            this.progress?.Update(this.machine.RAM);
+            this.profile?.ReadFeatures(this.machine.RAM, this.Features);
 
             Downsample(this.machine.Screen, this.lastFrame);
             for (int f = 0; f < StackedFrames; f++)
@@ -172,11 +229,20 @@ namespace MICE.ML
             Buffer.BlockCopy(this.Observation, FramePixels, this.Observation, 0, (StackedFrames - 1) * FramePixels);
             this.lastFrame.CopyTo(this.Observation, (StackedFrames - 1) * FramePixels);
 
-            this.LastReward = this.progress?.Update(this.machine.RAM) ?? 0;
+            var ram = this.machine.RAM;
+            this.LastReward = this.progress?.Update(ram) ?? 0;
             this.EpisodeReturn += this.LastReward;
+            this.profile?.ReadFeatures(ram, this.Features);
 
             this.EpisodeSteps++;
-            if (this.EpisodeSteps >= this.config.MaxEpisodeSteps)
+
+            // Archive the cell the first time this game is in it (the archive keeps the shortest way there).
+            if (this.archive != null && this.profile!.Cell!.TryRead(ram, this.cellValues, out var key) && this.gameCells.Add(key))
+            {
+                this.archive.Report(key, this.cellValues, this.machine.SaveState, this.startScore + this.EpisodeReturn, this.startSteps + this.EpisodeSteps, this.startCell);
+            }
+
+            if (this.EpisodeSteps >= this.maxSteps)
             {
                 this.Episodes++;
                 this.LastEpisodeReturn = this.EpisodeReturn;

@@ -38,6 +38,10 @@ namespace MICE.ML
         private readonly int stepsPerUpdate;
 
         private readonly GameProfile? profile;
+        private readonly VisitCounts visitCounts = new();
+        private readonly CellArchive? archive;
+        private readonly byte[] rom;
+        private readonly int featureCount;
         private readonly ConcurrentQueue<(double Return, int[] Values)> finishedGames = new();
         private readonly Queue<(long Update, double Return)> recentGameReturns = new();
 
@@ -65,15 +69,29 @@ namespace MICE.ML
                 this.profile = GameProfile.Load(config.GameProfilePath);
             }
 
-            var rom = File.ReadAllBytes(config.RomPath);
-            this.environments = new NesEnvironment[config.Environments];
-            Parallel.For(0, config.Environments, this.ParallelOptions, i => this.environments[i] = new NesEnvironment(rom, config, config.Seed * 1000 + i, this.profile));
+            this.featureCount = this.profile?.StateFeatures.Count ?? 0;
+            if (this.profile?.Cell != null && config.ArchiveStartChance > 0)
+            {
+                this.archive = new CellArchive(config.MaxArchiveCells);
+            }
 
-            this.policy = new PolicyNetwork(NesEnvironment.Actions.Length);
-            this.curiosity = new CuriosityNetworks();
             // Saved networks are loaded here, before the optimizer exists: loading swaps in new parameter tensors.
+            // The archive and visit counts are loaded before the games are made, so the first games can start from cells.
             var checkpoint = Path.Combine(runFolder, CheckpointFolder);
-            if (File.Exists(Path.Combine(checkpoint, "state.json")))
+            bool hasCheckpoint = File.Exists(Path.Combine(checkpoint, "state.json"));
+            if (hasCheckpoint)
+            {
+                this.archive?.Load(checkpoint);
+                this.visitCounts.Load(Path.Combine(checkpoint, "visits.bin"));
+            }
+
+            this.rom = File.ReadAllBytes(config.RomPath);
+            this.environments = new NesEnvironment[config.Environments];
+            Parallel.For(0, config.Environments, this.ParallelOptions, i => this.environments[i] = new NesEnvironment(this.rom, config, config.Seed * 1000 + i, this.profile, this.visitCounts, this.archive));
+
+            this.policy = new PolicyNetwork(NesEnvironment.Actions.Length, this.featureCount);
+            this.curiosity = new CuriosityNetworks();
+            if (hasCheckpoint)
             {
                 this.policy.load(Path.Combine(checkpoint, "policy.bin"));
                 this.curiosity.load(Path.Combine(checkpoint, "curiosity.bin"));
@@ -125,9 +143,11 @@ namespace MICE.ML
 
             // Rollout storage: the observations of steps 0..T (T+1 is the one after the last action).
             var observations = new byte[steps + 1][];
+            var features = new float[steps + 1][];
             for (int t = 0; t <= steps; t++)
             {
                 observations[t] = new byte[n * NesEnvironment.ObservationLength];
+                features[t] = new float[n * this.featureCount];
             }
 
             var actions = new long[steps * n];
@@ -142,13 +162,18 @@ namespace MICE.ML
                 updateClock.Restart();
                 long framesBefore = this.environments.Sum(e => e.FramesRun);
                 long screensBefore = this.distinctScreens.Count;
+                long archiveStartsBefore = this.environments.Sum(e => e.ArchiveStarts);
                 var actionCounts = new long[NesEnvironment.Actions.Length];
+                if (this.archive != null)
+                {
+                    this.archive.CurrentUpdate = this.status.Updates + 1;
+                }
 
                 // 1. Play: every game takes RolloutSteps steps with the current policy.
                 for (int t = 0; t < steps && !this.ShouldStop(); t++)
                 {
-                    this.CopyObservations(observations[t]);
-                    var chosen = this.Act(observations[t], curiosityValues.AsSpan(t * n, n), progressValues.AsSpan(t * n, n), logProbs.AsSpan(t * n, n));
+                    this.CopyObservations(observations[t], features[t]);
+                    var chosen = this.Act(observations[t], features[t], curiosityValues.AsSpan(t * n, n), progressValues.AsSpan(t * n, n), logProbs.AsSpan(t * n, n));
                     chosen.CopyTo(actions, t * n);
                     foreach (var a in chosen)
                     {
@@ -179,12 +204,13 @@ namespace MICE.ML
                     break;
                 }
 
-                this.CopyObservations(observations[steps]);
-                this.Act(observations[steps], curiosityValues.AsSpan(steps * n, n), progressValues.AsSpan(steps * n, n), new float[n]);
+                this.CopyObservations(observations[steps], features[steps]);
+                this.Act(observations[steps], features[steps], curiosityValues.AsSpan(steps * n, n), progressValues.AsSpan(steps * n, n), new float[n]);
 
                 // 2. Learn from it.
-                var result = this.Learn(observations, actions, logProbs, curiosityValues, progressValues, progressRewards, gameEnded);
+                var result = this.Learn(observations, features, actions, logProbs, curiosityValues, progressValues, progressRewards, gameEnded);
                 this.UpdateProgressStatus(progressRewards);
+                this.UpdateArchiveStatus(this.environments.Sum(e => e.ArchiveStarts) - archiveStartsBefore);
 
                 // 3. Report.
                 this.status.Updates++;
@@ -224,7 +250,8 @@ namespace MICE.ML
                     $"{DateTime.Now:HH:mm:ss} update {this.status.Updates}  steps {this.status.TotalSteps:N0}  " +
                     $"{this.status.FramesPerSecond:F0} fps  screens {this.status.DistinctScreens:N0} (+{this.status.NewScreensLastUpdate})  " +
                     $"curiosity {result.MeanCuriosity:G3}  predictor {result.PredictorLoss:G3}  entropy {result.Entropy:F2}" +
-                    (this.profile == null ? "" : $"  progress {this.status.ProgressLastUpdate:F1} (best game {this.status.BestGameProgress:F1})"));
+                    (this.profile == null ? "" : $"  progress {this.status.ProgressLastUpdate:F1} (best game {this.status.BestGameProgress:F1})") +
+                    (this.archive == null ? "" : $"  cells {this.status.ArchiveCells:N0} (+{this.status.NewCellsLastUpdate})"));
 
                 if (this.config.MaxTotalSteps > 0 && this.status.TotalSteps >= this.config.MaxTotalSteps)
                 {
@@ -322,27 +349,62 @@ namespace MICE.ML
             this.status.CurrentBestProgress = current;
         }
 
+        /// <summary>
+        /// Folds the archive into the status: its size, new cells, cells per first cell part (the level, for Zelda),
+        /// and the cells most likely to be chosen next.
+        /// </summary>
+        private void UpdateArchiveStatus(long archiveStarts)
+        {
+            if (this.archive == null)
+            {
+                return;
+            }
+
+            var cells = this.archive.Snapshot();
+            this.status.ArchiveCells = cells.Count;
+            this.status.NewCellsLastUpdate = this.archive.TakeNewCellCount();
+            this.status.ArchiveStartsLastUpdate = archiveStarts;
+            var parts = this.profile!.Cell!.Parts;
+            this.status.CellsByFirstPart = cells
+                .GroupBy(c => $"{parts[0].Name} {c.Values[0]}")
+                .OrderBy(g => g.Key, StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => g.Count());
+            this.status.FrontierCells = cells.Take(8).Select(c => DescribeCell(c, parts)).ToList();
+            this.status.BestCells = cells.OrderByDescending(c => c.Score).Take(5).Select(c => DescribeCell(c, parts)).ToList();
+        }
+
+        /// <summary>
+        /// The first two cell parts always (level and room, for Zelda), the others only when not 0 (what is owned).
+        /// </summary>
+        private static string DescribeCell(ArchiveCell cell, List<RamValue> parts)
+            => string.Join(", ", parts.Select((p, i) => (p, i)).Where(x => x.i < 2 || cell.Values[x.i] != 0).Select(x => $"{x.p.Name} {cell.Values[x.i]}")) +
+               $"  | score {cell.Score:F1}, {cell.Steps:N0} steps in, chosen {cell.TimesChosen}, visited {cell.GamesVisited}, found {cell.CellsFound} new";
+
         private bool ShouldStop() => this.stopRequested || File.Exists(Path.Combine(this.runFolder, "stop"));
 
-        private void CopyObservations(byte[] destination)
+        private void CopyObservations(byte[] destination, float[] features)
         {
             for (int i = 0; i < this.environments.Length; i++)
             {
                 this.environments[i].Observation.CopyTo(destination, i * NesEnvironment.ObservationLength);
+                this.environments[i].Features.CopyTo(features, i * this.featureCount);
             }
         }
+
+        private Tensor ToFeatures(float[] features, int count)
+            => torch.tensor(features, [count, this.featureCount], device: this.device);
 
         /// <summary>
         /// Picks an action for each game from the policy, filling in the value guesses and the chosen actions' log-probabilities.
         /// </summary>
-        private long[] Act(byte[] observations, Span<float> curiosityValues, Span<float> progressValues, Span<float> logProbs)
+        private long[] Act(byte[] observations, float[] features, Span<float> curiosityValues, Span<float> progressValues, Span<float> logProbs)
         {
             using var scope = torch.NewDisposeScope();
             using var noGrad = torch.no_grad();
 
             int n = this.environments.Length;
             var input = this.ToInput(observations, n);
-            var (logits, curiosityValue, progressValue) = this.policy.forward(input);
+            var (logits, curiosityValue, progressValue) = this.policy.forward(input, this.ToFeatures(features, n));
             var logSoftmax = logits.log_softmax(-1);
             var chosen = torch.multinomial(logSoftmax.exp(), 1);
             var chosenLogProbs = logSoftmax.gather(1, chosen).squeeze(-1);
@@ -359,7 +421,7 @@ namespace MICE.ML
 
         private readonly record struct LearnResult(double MeanCuriosity, double PredictorLoss, double PolicyLoss, double ValueLoss, double Entropy, double ClipFraction);
 
-        private LearnResult Learn(byte[][] observations, long[] actions, float[] oldLogProbs, float[] values, float[] progressValues, float[] progressRewards, bool[] gameEnded)
+        private LearnResult Learn(byte[][] observations, float[][] features, long[] actions, float[] oldLogProbs, float[] values, float[] progressValues, float[] progressRewards, bool[] gameEnded)
         {
             int n = this.environments.Length, steps = this.config.RolloutSteps, total = steps * n;
             using var scope = torch.NewDisposeScope();
@@ -462,6 +524,13 @@ namespace MICE.ML
                 Buffer.BlockCopy(observations[t], 0, allObservations, t * n * NesEnvironment.ObservationLength, n * NesEnvironment.ObservationLength);
             }
 
+            var allFeatures = new float[total * this.featureCount];
+            for (int t = 0; t < steps; t++)
+            {
+                features[t].CopyTo(allFeatures, t * n * this.featureCount);
+            }
+
+            var featureTensor = this.ToFeatures(allFeatures, total);
             var observationTensor = torch.tensor(allObservations, [total, NesEnvironment.StackedFrames, NesEnvironment.Size, NesEnvironment.Size], device: this.device);
             var actionTensor = torch.tensor(actions, device: this.device);
             var oldLogProbTensor = torch.tensor(oldLogProbs, device: this.device);
@@ -484,7 +553,7 @@ namespace MICE.ML
                     var index = order.narrow(0, start, minibatch);
 
                     var input = observationTensor.index_select(0, index).to(torch.float32).div_(255.0f);
-                    var (logits, value, progressValue) = this.policy.forward(input);
+                    var (logits, value, progressValue) = this.policy.forward(input, featureTensor.index_select(0, index));
                     var logSoftmax = logits.log_softmax(-1);
                     var newLogProbs = logSoftmax.gather(1, actionTensor.index_select(0, index).unsqueeze(-1)).squeeze(-1);
                     var entropy = -(logSoftmax.exp() * logSoftmax).sum(-1).mean();
@@ -569,6 +638,32 @@ namespace MICE.ML
             var screens = this.environments.Take(4).Select(e => (byte[])e.Screen.Clone()).ToList();
             PngWriter.WriteScreens(path, screens, 2);
             this.status.Snapshot = path;
+        }
+
+        /// <summary>
+        /// Writes frontier.png: the screens of the eight cells most likely to be chosen next, made by loading each one's
+        /// state into a spare console and running a frame.
+        /// </summary>
+        private void WriteFrontier()
+        {
+            if (this.archive == null || this.archive.Count == 0)
+            {
+                return;
+            }
+
+            var machine = new MICE.Nintendo.Hosting.NESMachine();
+            machine.LoadRom(this.rom);
+            var screens = new List<byte[]>();
+            foreach (var cell in this.archive.Snapshot().Take(8))
+            {
+                machine.LoadState(cell.State);
+                machine.RunFrame();
+                screens.Add((byte[])machine.Screen.Clone());
+            }
+
+            var path = Path.Combine(this.runFolder, "frontier.png");
+            PngWriter.WriteScreens(path, screens, 4);
+            this.status.Frontier = path;
         }
 
         private void AppendMetrics()
@@ -668,6 +763,10 @@ namespace MICE.ML
                     writer.Write(key);
                 }
             }
+
+            this.archive?.Save(temp);
+            this.visitCounts.Save(Path.Combine(temp, "visits.bin"));
+            this.WriteFrontier();
 
             if (Directory.Exists(previous))
             {

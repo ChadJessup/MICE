@@ -80,9 +80,29 @@ namespace MICE.ML
         /// <summary>How often each action was chosen in the last update, by name.</summary>
         public Dictionary<string, double> ActionShare { get; set; } = [];
 
+        /// <summary>Cells in the archive of places to start games from (Go-Explore).</summary>
+        public long ArchiveCells { get; set; }
+
+        public long NewCellsLastUpdate { get; set; }
+
+        /// <summary>Games started from an archived cell during the last update.</summary>
+        public long ArchiveStartsLastUpdate { get; set; }
+
+        /// <summary>Archive cells per value of the cell's first part (the level, for Zelda).</summary>
+        public Dictionary<string, int> CellsByFirstPart { get; set; } = [];
+
+        /// <summary>The cells most likely to be chosen as starting points next.</summary>
+        public List<string> FrontierCells { get; set; } = [];
+
+        /// <summary>The cells with the most progress behind them.</summary>
+        public List<string> BestCells { get; set; } = [];
+
         public string? LastCheckpoint { get; set; }
 
         public string? Snapshot { get; set; }
+
+        /// <summary>Screens of the frontier cells, written with each checkpoint.</summary>
+        public string? Frontier { get; set; }
 
         public string? Error { get; set; }
 

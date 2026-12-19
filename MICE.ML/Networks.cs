@@ -10,14 +10,17 @@ namespace MICE.ML
     /// it expects to find from here on (curiosity value), and how much game progress it expects in this game (progress
     /// value). The convolution stack is the one from DeepMind's Atari work.
     /// </summary>
-    public sealed class PolicyNetwork : Module<Tensor, (Tensor Logits, Tensor CuriosityValue, Tensor ProgressValue)>
+    public sealed class PolicyNetwork : Module<Tensor, Tensor, (Tensor Logits, Tensor CuriosityValue, Tensor ProgressValue)>
     {
         private readonly Sequential body;
+        private readonly Sequential? stateBody;
+        private readonly Sequential? combined;
         private readonly Linear policy;
         private readonly Linear curiosityValue;
         private readonly Linear progressValue;
 
-        public PolicyNetwork(int actions) : base(nameof(PolicyNetwork))
+        /// <param name="stateFeatures">Number of RAM state features given next to the screens (0 = screens only).</param>
+        public PolicyNetwork(int actions, int stateFeatures = 0) : base(nameof(PolicyNetwork))
         {
             this.body = Sequential(
                 Conv2d(NesEnvironment.StackedFrames, 32, 8, stride: 4), ReLU(),
@@ -25,6 +28,13 @@ namespace MICE.ML
                 Conv2d(64, 64, 3, stride: 1), ReLU(),
                 Flatten(),
                 Linear(64 * 7 * 7, 512), ReLU());
+            if (stateFeatures > 0)
+            {
+                // What the player owns and where they are, joined with what the screens show.
+                this.stateBody = Sequential(Linear(stateFeatures, 64), ReLU());
+                this.combined = Sequential(Linear(512 + 64, 512), ReLU());
+            }
+
             this.policy = Linear(512, actions);
             this.curiosityValue = Linear(512, 1);
             this.progressValue = Linear(512, 1);
@@ -51,11 +61,17 @@ namespace MICE.ML
         }
 
         /// <summary>
-        /// <paramref name="observations"/>: [batch, 4, 84, 84] grey levels scaled to 0..1.
+        /// <paramref name="observations"/>: [batch, 4, 84, 84] grey levels scaled to 0..1; <paramref name="state"/>:
+        /// [batch, state features] scaled to 0..1 (ignored when the network has no state features).
         /// </summary>
-        public override (Tensor Logits, Tensor CuriosityValue, Tensor ProgressValue) forward(Tensor observations)
+        public override (Tensor Logits, Tensor CuriosityValue, Tensor ProgressValue) forward(Tensor observations, Tensor state)
         {
             var features = this.body.forward(observations);
+            if (this.stateBody != null && this.combined != null)
+            {
+                features = this.combined.forward(torch.cat([features, this.stateBody.forward(state)], 1));
+            }
+
             return (this.policy.forward(features), this.curiosityValue.forward(features).squeeze(-1), this.progressValue.forward(features).squeeze(-1));
         }
     }

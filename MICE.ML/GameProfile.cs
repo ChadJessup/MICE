@@ -24,6 +24,18 @@ namespace MICE.ML
         /// </summary>
         public List<ButtonBlock> BlockedButtons { get; set; } = [];
 
+        /// <summary>
+        /// What makes two moments of play the same "cell" for the archive of places to start games from (Go-Explore):
+        /// usually the room and what the player owns. Optional; without it games always start from power-on.
+        /// </summary>
+        public CellDefinition? Cell { get; set; }
+
+        /// <summary>
+        /// RAM values given to the network next to the screen (what the player owns, where they are), each scaled to
+        /// about 0..1. Optional.
+        /// </summary>
+        public List<RamValue> StateFeatures { get; set; } = [];
+
         public static GameProfile Load(string path)
         {
             var profile = JsonSerializer.Deserialize<GameProfile>(File.ReadAllText(path), TrainingConfig.JsonOptions)
@@ -38,7 +50,25 @@ namespace MICE.ML
                 block.Validate(path);
             }
 
+            profile.Cell?.Validate(path);
+            foreach (var feature in profile.StateFeatures)
+            {
+                feature.Validate(path);
+            }
+
             return profile;
+        }
+
+        /// <summary>
+        /// Writes the state features read from <paramref name="ram"/> into <paramref name="features"/>.
+        /// </summary>
+        public void ReadFeatures(ReadOnlySpan<byte> ram, Span<float> features)
+        {
+            for (int i = 0; i < this.StateFeatures.Count; i++)
+            {
+                var feature = this.StateFeatures[i];
+                features[i] = Math.Clamp(feature.Read(ram) / (float)feature.Scale, 0f, 1f);
+            }
         }
 
         /// <summary>
@@ -98,6 +128,163 @@ namespace MICE.ML
         }
     }
 
+    /// <summary>
+    /// One value read from RAM: an address, the bits that hold it, and how to read them.
+    /// </summary>
+    public sealed class RamValue
+    {
+        public string Name { get; set; } = "";
+
+        /// <summary>RAM address ($0000-$07FF), written as "0x066F".</summary>
+        public string Address { get; set; } = "";
+
+        /// <summary>Bits that hold the value, e.g. "0xF0"; the value is shifted down to bit 0.</summary>
+        public string Mask { get; set; } = "0xFF";
+
+        /// <summary>Read the number of set bits instead of the value (collections kept as bit flags).</summary>
+        public bool Bits { get; set; }
+
+        /// <summary>Read 1 for any non-zero value (owning an item, whatever its count).</summary>
+        public bool Owned { get; set; }
+
+        /// <summary>
+        /// For state features, the value that maps to 1 (larger values are clamped). For cell parts, values are divided
+        /// by it (rounded down), so e.g. 0-9 keys with a scale of 3 make four cells, not ten.
+        /// </summary>
+        public int Scale { get; set; } = 1;
+
+        private int address;
+        private int mask;
+        private int shift;
+
+        internal void Validate(string path)
+        {
+            this.address = ProgressTerm.ParseNumber(this.Address);
+            if (this.address < 0 || this.address > 0x07FF)
+            {
+                throw new InvalidDataException($"{path}: '{this.Name}' reads outside the 2 KB of RAM ($0000-$07FF).");
+            }
+
+            this.mask = ProgressTerm.ParseNumber(this.Mask);
+            this.shift = this.mask == 0 ? 0 : BitOperations.TrailingZeroCount(this.mask);
+            if (this.Scale < 1)
+            {
+                throw new InvalidDataException($"{path}: '{this.Name}' needs a scale of 1 or more.");
+            }
+        }
+
+        internal int Read(ReadOnlySpan<byte> ram)
+        {
+            int value = (ram[this.address] & this.mask) >> this.shift;
+            if (this.Bits)
+            {
+                value = BitOperations.PopCount((uint)value);
+            }
+
+            if (this.Owned)
+            {
+                value = value != 0 ? 1 : 0;
+            }
+
+            return value;
+        }
+    }
+
+    /// <summary>
+    /// How to tell archive cells apart: the values of some RAM parts, read only at moments when every condition holds
+    /// (e.g. normal play, not a menu or a screen transition), since only then is a state a good place to start from.
+    /// </summary>
+    public sealed class CellDefinition
+    {
+        public List<RamValue> Parts { get; set; } = [];
+
+        /// <summary>Conditions like "0x0012=5" that must all hold for the moment to count (and be saved).</summary>
+        public List<string> When { get; set; } = [];
+
+        private List<(int Address, HashSet<int> Values)> conditions = [];
+
+        internal void Validate(string path)
+        {
+            if (this.Parts.Count == 0)
+            {
+                throw new InvalidDataException($"{path}: the cell needs at least one part.");
+            }
+
+            foreach (var part in this.Parts)
+            {
+                part.Validate(path);
+            }
+
+            this.conditions = this.When.Select(ProgressTerm.ParseCondition).ToList();
+        }
+
+        /// <summary>
+        /// Reads the cell <paramref name="ram"/> is in into <paramref name="values"/> (one per part) and returns its key,
+        /// or returns false when the moment doesn't count.
+        /// </summary>
+        public bool TryRead(ReadOnlySpan<byte> ram, Span<int> values, out ulong key)
+        {
+            key = 0;
+            foreach (var (address, allowed) in this.conditions)
+            {
+                if (!allowed.Contains(ram[address]))
+                {
+                    return false;
+                }
+            }
+
+            ulong hash = 14695981039346656037;
+            for (int i = 0; i < this.Parts.Count; i++)
+            {
+                values[i] = this.Parts[i].Read(ram) / this.Parts[i].Scale;
+                hash = (hash ^ (uint)values[i]) * 1099511628211;
+                hash = (hash ^ (uint)i) * 1099511628211;
+            }
+
+            key = hash;
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// How many games have visited each place, over the whole run and all games: rarity-scaled Visit terms pay
+    /// reward / sqrt(count), so the first game to find a room gets it all and the thousandth almost nothing.
+    /// </summary>
+    public sealed class VisitCounts
+    {
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<(int Term, long Key), int> counts = new();
+
+        /// <summary>Counts one more game visiting the place and returns the new count.</summary>
+        public int Add(int term, long key) => this.counts.AddOrUpdate((term, key), 1, (_, c) => c + 1);
+
+        public int Count => this.counts.Count;
+
+        public void Save(string path)
+        {
+            using var writer = new BinaryWriter(File.Create(path));
+            foreach (var ((term, key), count) in this.counts)
+            {
+                writer.Write(term);
+                writer.Write(key);
+                writer.Write(count);
+            }
+        }
+
+        public void Load(string path)
+        {
+            if (!File.Exists(path))
+            {
+                return;
+            }
+
+            using var reader = new BinaryReader(File.OpenRead(path));
+            while (reader.BaseStream.Position < reader.BaseStream.Length)
+            {
+                this.counts[(reader.ReadInt32(), reader.ReadInt64())] = reader.ReadInt32();
+            }
+        }
+    }
+
     public enum ProgressKind
     {
         /// <summary>Rewards each new highest value this game (reward x the amount above the old highest). Spending and re-collecting pays nothing.</summary>
@@ -135,6 +322,12 @@ namespace MICE.ML
         /// several are separated by ';' and must all hold. Keeps title screens and menus from counting as progress.
         /// </summary>
         public string? When { get; set; }
+
+        /// <summary>
+        /// Visit terms only: pay reward / sqrt(number of games that have visited the place in the whole run), so places
+        /// every game reaches stop paying and newly found ones pay in full.
+        /// </summary>
+        public bool RarityScaled { get; set; }
 
         [JsonIgnore]
         internal int[] ParsedAddresses { get; private set; } = [];
@@ -199,7 +392,7 @@ namespace MICE.ML
             return true;
         }
 
-        private static int ParseNumber(string text)
+        internal static int ParseNumber(string text)
         {
             text = text.Trim();
             return text.StartsWith("0x", StringComparison.OrdinalIgnoreCase)
@@ -221,10 +414,12 @@ namespace MICE.ML
         private readonly int[] previous;
         private readonly bool[] seenOnce;
         private readonly HashSet<long>[] visited;
+        private readonly VisitCounts? visitCounts;
 
-        public ProgressTracker(GameProfile profile)
+        public ProgressTracker(GameProfile profile, VisitCounts? visitCounts = null)
         {
             this.profile = profile;
+            this.visitCounts = visitCounts;
             int n = profile.Terms.Count;
             this.highest = new int[n];
             this.previous = new int[n];
@@ -314,9 +509,19 @@ namespace MICE.ML
                             key = (key << 8) | ram[address];
                         }
 
-                        if (this.visited[t].Add(key) && this.seenOnce[t])
+                        if (this.visited[t].Add(key))
                         {
-                            reward += term.Reward;
+                            // The place a game starts in counts as visited but pays nothing.
+                            double scale = 1.0;
+                            if (term.RarityScaled && this.visitCounts != null)
+                            {
+                                scale = 1.0 / Math.Sqrt(this.visitCounts.Add(t, key));
+                            }
+
+                            if (this.seenOnce[t])
+                            {
+                                reward += term.Reward * scale;
+                            }
                         }
 
                         this.seenOnce[t] = true;

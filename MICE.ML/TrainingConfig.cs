@@ -55,6 +55,17 @@ namespace MICE.ML
         /// <summary>Most frames of nothing pressed after power-on, chosen at random per game, so games don't start in lock-step.</summary>
         public int MaxStartNoopFrames { get; set; } = 30;
 
+        // Archive of places to start from (Go-Explore); needs a game profile with a cell definition.
+
+        /// <summary>Chance a new game starts from an archived cell instead of power-on (0 = never; no archive is kept).</summary>
+        public double ArchiveStartChance { get; set; } = 0.75;
+
+        /// <summary>Agent steps a game started from an archived cell lasts: a short hop onward from there.</summary>
+        public int ArchiveEpisodeSteps { get; set; } = 2000;
+
+        /// <summary>Most cells the archive holds (each keeps a save state of about 85 KB).</summary>
+        public int MaxArchiveCells { get; set; } = 5000;
+
         // Rollouts and PPO
 
         /// <summary>Steps each game takes between updates of the networks.</summary>
@@ -73,7 +84,7 @@ namespace MICE.ML
 
         public double ClipRange { get; set; } = 0.1;
 
-        public double EntropyCoefficient { get; set; } = 0.001;
+        public double EntropyCoefficient { get; set; } = 0.01;
 
         public double ValueCoefficient { get; set; } = 0.5;
 
