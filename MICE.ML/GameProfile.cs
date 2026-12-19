@@ -115,14 +115,30 @@ namespace MICE.ML
         /// Writes the goal features read from <paramref name="ram"/> into their slots of <paramref name="slots"/>; slots
         /// no feature uses are 0.
         /// </summary>
-        public void ReadGoalFeatures(ReadOnlySpan<byte> ram, Span<float> slots)
+        public void ReadGoalFeatures(ReadOnlySpan<byte> ram, Span<float> slots) => this.ReadGoalFeatures(ram, ram, slots);
+
+        /// <summary>
+        /// Writes a cell's goal features into their slots: entry features (<see cref="RamValue.Entry"/>, where the player
+        /// stood just before reaching the cell) from <paramref name="entryRam"/>, the others from <paramref name="ram"/>.
+        /// Entry features stay 0 when <paramref name="entryRam"/> is empty (the spot isn't known).
+        /// </summary>
+        public void ReadGoalFeatures(ReadOnlySpan<byte> ram, ReadOnlySpan<byte> entryRam, Span<float> slots)
         {
             slots.Clear();
             foreach (var feature in this.GoalFeatures)
             {
-                slots[feature.Slot] = Math.Clamp(feature.Read(ram) / (float)feature.Scale, 0f, 1f);
+                var source = feature.Entry ? entryRam : ram;
+                if (source.Length > 0)
+                {
+                    slots[feature.Slot] = Math.Clamp(feature.Read(source) / (float)feature.Scale, 0f, 1f);
+                }
             }
         }
+
+        /// <summary>
+        /// Gets the slots of the entry goal features (see <see cref="RamValue.Entry"/>).
+        /// </summary>
+        public int[] EntrySlots => this.GoalFeatures.Where(f => f.Entry).Select(f => f.Slot).ToArray();
 
         /// <summary>
         /// Writes the state features read from <paramref name="ram"/> into <paramref name="features"/>.
@@ -223,6 +239,13 @@ namespace MICE.ML
         /// meaning the same thing by it when goal features are added later (a new one takes a free slot).
         /// </summary>
         public int Slot { get; set; } = -1;
+
+        /// <summary>
+        /// Goal features only: for a goal cell, read this value from the moment just before the cell was first reached
+        /// (where the player stood: the doorway, the cave mouth, the room edge) rather than from the cell itself; for the
+        /// current moment, read it as it is now. Walks can then be paid for getting closer to that spot.
+        /// </summary>
+        public bool Entry { get; set; }
 
         /// <summary>
         /// Gets a text that changes whenever the way this value is read changes (for cell definition fingerprints).

@@ -1,6 +1,6 @@
 {
   "name": "The Legend of Zelda (USA)",
-  "notes": "RAM addresses from https://datacrystal.tcrf.net/wiki/The_Legend_of_Zelda/RAM_map, checked against MICE with the probe command. Terms only count during normal play (game mode $0012 = 5), so menus and the name screen don't count as progress. $00E0 = 1 while Select-paused and $00E1 is non-zero while the item screen opens or is open (both checked with the probe). Select is blocked during play (pausing hides Link from damage); Start too until Link owns a B item, so the item screen only opens once there is something to choose. Switching items pays when play resumes with a newly selected item ($0656, the item cursor, only moves to owned items). Archive cells (Go-Explore start points) are the level, room and what Link owns, saved only in normal play; bombs and the key count are left out so using them doesn't split cells. Inside a cave (sword cave, shops) $0012 stays 0x0B (11), checked with random play from the start room: so cells, item terms and place visits also count in mode 11, and Inside cave (bit 3 of $0012) tells a cave from the room outside. A game ends when Link dies: $0012 goes 5 -> 0x11 (dying, $0670 = 0) -> 8 (Continue/Save/Retry), checked with random play from archived cells. Room and level visits are rarity-scaled: reward / sqrt(games that have been there).",
+  "notes": "RAM addresses from https://datacrystal.tcrf.net/wiki/The_Legend_of_Zelda/RAM_map, checked against MICE with the probe command. Terms only count during normal play (game mode $0012 = 5), so menus and the name screen don't count as progress. $00E0 = 1 while Select-paused and $00E1 is non-zero while the item screen opens or is open (both checked with the probe). Select is blocked during play (pausing hides Link from damage); Start too until Link owns a B item, so the item screen only opens once there is something to choose. Switching items pays when play resumes with a newly selected item ($0656, the item cursor, only moves to owned items). Archive cells (Go-Explore start points) are the level, room and what Link owns, saved only in normal play; bombs and the key count are left out so using them doesn't split cells. Inside a cave (sword cave, shops) $0012 stays 0x0B (11), checked with random play from the start room: so cells, item terms and place visits also count in mode 11, and Inside cave (bit 3 of $0012) tells a cave from the room outside. A game ends when Link dies: $0012 goes 5 -> 0x11 (dying, $0670 = 0) -> 8 (Continue/Save/Retry), checked with random play from archived cells. Room and level visits are rarity-scaled: reward / sqrt(games that have been there). Link x is $0070 and y is $0084 (checked: walking right raised $0070 120 -> 140 -> 161 with $0084 still; walking down raised $0084 141 -> 161 -> 182); as entry goal features they give the spot Link stood on just before each cell was first reached.",
   "blockedButtons": [
     {
       "buttons": [ "Select" ],
@@ -64,7 +64,9 @@
     { "name": "Power bracelet", "address": "0x0665", "owned": true, "slot": 20 },
     { "name": "Boomerang", "address": "0x0674", "owned": true, "slot": 21 },
     { "name": "Magic boomerang", "address": "0x0675", "owned": true, "slot": 22 },
-    { "name": "Magic shield", "address": "0x0676", "owned": true, "slot": 23 }
+    { "name": "Magic shield", "address": "0x0676", "owned": true, "slot": 23 },
+    { "name": "Link x (entry spot)", "address": "0x0070", "scale": 255, "slot": 24, "entry": true },
+    { "name": "Link y (entry spot)", "address": "0x0084", "scale": 240, "slot": 25, "entry": true }
   ],
   "stateFeatures": [
     { "name": "Level", "address": "0x0010", "scale": 9 },

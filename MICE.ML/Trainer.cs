@@ -41,8 +41,22 @@ namespace MICE.ML
         private readonly VisitCounts visitCounts = new();
         private readonly CellArchive? archive;
         private readonly ReturnCurriculum? curriculum;
+        private readonly List<ArchiveCell>? robustRoute;
+        private readonly RobustCurriculum? robust;
         private readonly byte[] rom;
+
+        /// <summary>The policy a new run starts from, in the run folder (robustification runs).</summary>
+        public const string InitialPolicyFile = "initial-policy.bin";
         private readonly int featureCount;
+
+        // World model (stage 3a): the model, its optimizer, its replay buffer, and per game whether the next step starts a game.
+        private const string WorldModelFile = "worldmodel.bin";
+        private readonly WorldModel? worldModel;
+        private readonly torch.optim.Optimizer? worldModelOptimizer;
+        private readonly ReplayBuffer? replay;
+        private readonly bool[] firstStep = [];
+        private readonly Random worldModelRandom = new(4242);
+        private long worldModelTrainingSteps;
         private readonly ConcurrentQueue<(double Return, int[] Values)> finishedGames = new();
         private readonly Queue<(long Update, double Return)> recentGameReturns = new();
 
@@ -71,12 +85,24 @@ namespace MICE.ML
             }
 
             this.featureCount = NesEnvironment.FeatureCount(this.profile, config);
-            if (this.profile?.Cell != null && config.ArchiveStartChance > 0)
+            bool robustify = config.Mode == RunMode.Robustify;
+            if (this.profile?.Cell != null && config.ArchiveStartChance > 0 && !robustify)
             {
                 this.archive = new CellArchive(config.MaxArchiveCells, this.profile.Cell.Fingerprint());
             }
 
-            if (config.GoalConditioned)
+            if (robustify)
+            {
+                // Robustification walks one route (route.bin, made by the robustify command); there is no archive.
+                if (!NesEnvironment.UsesGoals(this.profile, config))
+                {
+                    throw new InvalidOperationException("A robustification run needs goals on (GoalConditioned) and a game profile with a cell definition and goal features.");
+                }
+
+                this.robustRoute = RouteFile.Load(runFolder);
+                this.robust = new RobustCurriculum(config, this.robustRoute.Count);
+            }
+            else if (config.GoalConditioned)
             {
                 if (!NesEnvironment.UsesGoals(this.profile, config) || this.archive == null)
                 {
@@ -111,13 +137,21 @@ namespace MICE.ML
                     var saved = JsonSerializer.Deserialize<CheckpointState>(File.ReadAllText(Path.Combine(checkpoint, "state.json")), TrainingConfig.JsonOptions)!;
                     saved.Returns?.ApplyTo(this.curriculum);
                 }
+
+                if (this.robust != null)
+                {
+                    var saved = JsonSerializer.Deserialize<CheckpointState>(File.ReadAllText(Path.Combine(checkpoint, "state.json")), TrainingConfig.JsonOptions)!;
+                    saved.Robust?.ApplyTo(this.robust);
+                }
             }
 
+            // Robustification pays room visits in full every game (no rarity scaling): a steady target to learn.
+            var visits = this.robust == null ? this.visitCounts : null;
             this.rom = File.ReadAllBytes(config.RomPath);
             this.environments = new NesEnvironment[config.Environments];
-            Parallel.For(0, config.Environments, this.ParallelOptions, i => this.environments[i] = new NesEnvironment(this.rom, config, config.Seed * 1000 + i, this.profile, this.visitCounts, this.archive, this.curriculum));
+            Parallel.For(0, config.Environments, this.ParallelOptions, i => this.environments[i] = new NesEnvironment(this.rom, config, config.Seed * 1000 + i, this.profile, visits, this.archive, this.curriculum, this.robustRoute, this.robust));
 
-            this.policy = new PolicyNetwork(NesEnvironment.Actions.Length, this.featureCount);
+            this.policy = new PolicyNetwork(NesEnvironment.Actions.Length, this.featureCount - NesEnvironment.TileCount(config), NesEnvironment.TileCount(config));
             this.curiosity = new CuriosityNetworks();
             if (hasCheckpoint)
             {
@@ -125,12 +159,40 @@ namespace MICE.ML
                 this.curiosity.load(Path.Combine(checkpoint, "curiosity.bin"));
                 this.curiosity.FreezeTarget();
             }
+            else if (File.Exists(Path.Combine(runFolder, InitialPolicyFile)))
+            {
+                // A new robustification run starts from the goal run's policy (copied in by the robustify command).
+                this.policy.load(Path.Combine(runFolder, InitialPolicyFile));
+            }
 
             this.policy.to(this.device);
             this.curiosity.to(this.device);
 
             this.trainedParameters = [.. this.policy.parameters(), .. this.curiosity.PredictorParameters];
             this.optimizer = torch.optim.Adam(this.trainedParameters, config.LearningRate);
+
+            if (config.WorldModel)
+            {
+                // The world model learns beside the agent from a replay buffer of everything played; its optimizer is
+                // its own, so PPO is unchanged. It reads the state features and, in goal runs, the "now" goal slots.
+                int modelFeatures = (this.profile?.StateFeatures.Count ?? 0) + (NesEnvironment.UsesGoals(this.profile, config) ? config.GoalSlots : 0);
+                if (modelFeatures == 0)
+                {
+                    throw new InvalidOperationException("The world model needs a game profile with state features.");
+                }
+
+                this.worldModel = new WorldModel(NesEnvironment.Actions.Length, modelFeatures);
+                var saved = Path.Combine(checkpoint, WorldModelFile);
+                if (File.Exists(saved))
+                {
+                    this.worldModel.load(saved);
+                }
+
+                this.worldModel.to(this.device);
+                this.worldModelOptimizer = torch.optim.Adam(this.worldModel.parameters(), config.WorldModelLearningRate);
+                this.replay = new ReplayBuffer(config.Environments, config.ReplaySteps, modelFeatures);
+                this.firstStep = Enumerable.Repeat(true, config.Environments).ToArray();
+            }
 
             this.discountedCuriosity = new double[config.Environments];
             this.stepsPerUpdate = config.RolloutSteps * config.Environments;
@@ -162,6 +224,7 @@ namespace MICE.ML
                 this.status.UpdatedUtc = DateTime.UtcNow;
                 this.status.Save(this.StatusPath);
                 this.InitializeObservationStats();
+                this.robust?.ResetCounts();
                 this.status.State = "running";
             }
 
@@ -215,11 +278,23 @@ namespace MICE.ML
                     {
                         var environment = this.environments[i];
                         returning[row + i] = environment.Returning;
+                        long deathsBefore = environment.GamesEndedByRule;
                         bool ended = environment.Step((int)chosen[i]);
                         gameEnded[row + i] = ended;
 
                         progressRewards[row + i] = (float)environment.LastTrainingReward;
                         gameProgress[row + i] = (float)environment.LastReward;
+
+                        // The world model's memory: the frame and features this step was taken from, and what followed.
+                        if (this.replay != null)
+                        {
+                            this.replay.Add(i,
+                                observations[t].AsSpan(i * NesEnvironment.ObservationLength + (NesEnvironment.StackedFrames - 1) * NesEnvironment.FramePixels, NesEnvironment.FramePixels),
+                                features[t].AsSpan(i * this.featureCount, this.featureCount),
+                                (int)chosen[i], (float)environment.LastReward, environment.GamesEndedByRule > deathsBefore, this.firstStep[i]);
+                            this.firstStep[i] = ended;
+                        }
+
                         if (ended)
                         {
                             Interlocked.Increment(ref this.episodesFinishedThisUpdate);
@@ -244,6 +319,8 @@ namespace MICE.ML
                 this.UpdateProgressStatus(gameProgress);
                 this.UpdateArchiveStatus(this.environments.Sum(e => e.ArchiveStarts) - archiveStartsBefore);
                 this.UpdateReturnStatus(returning);
+                this.UpdateRobustStatus();
+                this.TrainWorldModel();
 
                 // 3. Report.
                 this.status.Updates++;
@@ -286,7 +363,8 @@ namespace MICE.ML
                     $"curiosity {result.MeanCuriosity:G3}  predictor {result.PredictorLoss:G3}  entropy {result.Entropy:F2}" +
                     (this.profile == null ? "" : $"  progress {this.status.ProgressLastUpdate:F1} (best game {this.status.BestGameProgress:F1})") +
                     (this.archive == null ? "" : $"  cells {this.status.ArchiveCells:N0} (+{this.status.NewCellsLastUpdate})") +
-                    (this.curriculum == null ? "" : $"  returns {this.status.ReturnSuccessesLastUpdate}/{this.status.ReturnsLastUpdate}  d {this.status.ReturnHops}"));
+                    (this.curriculum == null ? "" : $"  returns {this.status.ReturnSuccessesLastUpdate}/{this.status.ReturnsLastUpdate}  d {this.status.ReturnHops}") +
+                    (this.robust == null ? "" : $"  reached {this.status.RobustSuccessesLastUpdate}/{this.status.RobustGamesLastUpdate}  start {(this.robust.Start < 0 ? "power-on" : $"cell {this.robust.Start + 1}")} of {this.robust.RouteCells}  power-on {this.status.PowerOnSuccesses}/{this.status.PowerOnGames}"));
 
                 if (this.config.MaxTotalSteps > 0 && this.status.TotalSteps >= this.config.MaxTotalSteps)
                 {
@@ -440,6 +518,106 @@ namespace MICE.ML
             this.status.BestPowerOnHops = c.BestPowerOnHops;
             this.status.StepsPerHop = c.HopsWalked == 0 ? 0 : c.StepsWalking / (double)c.HopsWalked;
             this.status.ArchiveStepsPerHop = c.HopsWalked == 0 ? 0 : c.ArchiveStepsForHops / (double)c.HopsWalked;
+        }
+
+        /// <summary>
+        /// World model (stage 3a): once the replay buffer holds enough play, takes WorldModelSteps training steps on
+        /// sequences sampled from it, and folds the losses into the status.
+        /// </summary>
+        private void TrainWorldModel()
+        {
+            if (this.worldModel == null || this.replay == null || this.worldModelOptimizer == null)
+            {
+                return;
+            }
+
+            this.status.WorldModel = true;
+            this.status.ReplaySteps = this.replay.Count;
+            if (this.replay.Count < this.config.WorldModelStart)
+            {
+                return;
+            }
+
+            double total = 0, frame = 0, features = 0, reward = 0, cont = 0, kl = 0;
+            int steps = Math.Max(1, this.config.WorldModelSteps);
+            this.worldModel.train();
+            for (int s = 0; s < steps; s++)
+            {
+                var batch = this.replay.Sample(this.worldModelRandom, this.config.WorldModelBatch, this.config.WorldModelSequence);
+                using var scope = torch.NewDisposeScope();
+                var (loss, parts) = this.worldModel.Loss(batch, this.device);
+                this.worldModelOptimizer.zero_grad();
+                loss.backward();
+                torch.nn.utils.clip_grad_norm_(this.worldModel.parameters(), 1000);
+                this.worldModelOptimizer.step();
+                total += parts.Total;
+                frame += parts.Frame;
+                features += parts.Features;
+                reward += parts.Reward;
+                cont += parts.Continue;
+                kl += parts.KL;
+            }
+
+            this.worldModelTrainingSteps += steps;
+            this.status.WorldModelTrainingSteps = this.worldModelTrainingSteps;
+            this.status.WorldModelLoss = total / steps;
+            this.status.WorldModelLosses = $"frame {frame / steps:G4}, features {features / steps:G4}, reward {reward / steps:G3}, continue {cont / steps:G3}, KL {kl / steps:G3}";
+        }
+
+        /// <summary>
+        /// World model: measures how far ahead it predicts the cell right (at checkpoints).
+        /// </summary>
+        private void MeasureWorldModel()
+        {
+            if (this.worldModel == null || this.replay == null || this.profile == null || this.replay.Count < this.config.WorldModelStart)
+            {
+                return;
+            }
+
+            this.status.WorldModelAccuracy = WorldModelProbe.Accuracy(this.worldModel, this.replay, this.profile, this.profile.StateFeatures.Count, this.device, this.worldModelRandom);
+        }
+
+        /// <summary>
+        /// Robustification runs: moves s if enough games from it finished, and folds the games into the status.
+        /// </summary>
+        private void UpdateRobustStatus()
+        {
+            if (this.robust == null)
+            {
+                return;
+            }
+
+            var r = this.robust;
+            var rate = r.Adjust();
+            if (rate != null)
+            {
+                this.status.RobustLastRate = rate;
+            }
+
+            var (games, successes) = r.TakeUpdateCounts();
+            var route = this.robustRoute!;
+            this.status.Robustify = true;
+            this.status.RobustStart = r.Start;
+            this.status.RouteCells = r.RouteCells;
+            this.status.RobustDone = r.Done;
+            this.status.RobustGamesLastUpdate = games;
+            this.status.RobustSuccessesLastUpdate = successes;
+            this.status.RobustByDistance = ReturnCurriculum.Buckets
+                .Select((b, i) => (b.Name, Text: r.Attempts[i] == 0 ? "none yet" : $"{r.Successes[i]:N0} of {r.Attempts[i]:N0} ({r.Successes[i] / (double)r.Attempts[i]:P0})"))
+                .ToDictionary(x => x.Name, x => x.Text);
+            this.status.PowerOnGames = r.PowerOnGames;
+            this.status.PowerOnSuccesses = r.PowerOnSuccesses;
+            this.status.MeanPowerOnCells = r.PowerOnGames == 0 ? 0 : r.PowerOnHopsReached / (double)r.PowerOnGames;
+            this.status.FurthestFromPowerOn = r.FurthestFromPowerOn;
+            this.status.PowerOnStepsToTarget = r.PowerOnSuccesses == 0 ? 0 : r.PowerOnSuccessSteps / (double)r.PowerOnSuccesses;
+            this.status.RouteStepsToTarget = route[^1].Steps;
+            var parts = this.profile!.Cell!.Parts;
+            this.status.HardHops = Enumerable.Range(0, r.RouteCells)
+                .Where(i => r.Failures[i] > 0)
+                .OrderByDescending(i => r.Failures[i])
+                .Take(5)
+                .Select(i => $"hop {i + 1}: {RouteFile.Describe(route[i], this.profile.Cell)}  | {r.Failures[i]:N0} failed on the way here ({r.Deaths[i]:N0} died)")
+                .ToList();
         }
 
         /// <summary>
@@ -744,13 +922,47 @@ namespace MICE.ML
             this.status.Frontier = path;
         }
 
+        /// <summary>
+        /// Robustification runs: writes hard-hops.png, the screens of the route cells most games fail to reach (up to
+        /// eight, most failures first), each from the cell's save state.
+        /// </summary>
+        private void WriteHardHops()
+        {
+            if (this.robust == null)
+            {
+                return;
+            }
+
+            var hard = Enumerable.Range(0, this.robust.RouteCells).Where(i => this.robust.Failures[i] > 0)
+                .OrderByDescending(i => this.robust.Failures[i]).Take(8).ToList();
+            if (hard.Count == 0)
+            {
+                return;
+            }
+
+            var machine = new MICE.Nintendo.Hosting.NESMachine();
+            machine.LoadRom(this.rom);
+            var screens = new List<byte[]>();
+            foreach (var i in hard)
+            {
+                machine.LoadState(this.robustRoute![i].State);
+                machine.RunFrame();
+                screens.Add((byte[])machine.Screen.Clone());
+            }
+
+            var path = Path.Combine(this.runFolder, "hard-hops.png");
+            PngWriter.WriteScreens(path, screens, 4);
+            this.status.HardHopsPicture = path;
+        }
+
         private void AppendMetrics()
         {
             var path = Path.Combine(this.runFolder, "metrics.csv");
             if (!File.Exists(path))
             {
                 File.WriteAllText(path, "utc,update,total_steps,total_frames,fps,distinct_screens,new_screens,mean_curiosity,predictor_loss,policy_loss,value_loss,entropy,clip_fraction" +
-                    (this.curriculum == null ? "" : ",archive_cells,return_hops,returns,return_successes,returning_share,power_on_returns,power_on_successes,best_power_on_hops") + Environment.NewLine);
+                    (this.curriculum == null ? "" : ",archive_cells,return_hops,returns,return_successes,returning_share,power_on_returns,power_on_successes,best_power_on_hops") +
+                    (this.robust == null ? "" : ",robust_start,route_cells,games,games_reached_target,power_on_games,power_on_successes,furthest_from_power_on") + Environment.NewLine);
             }
 
             var s = this.status;
@@ -765,6 +977,12 @@ namespace MICE.ML
                 line += "," + string.Join(",",
                     s.ArchiveCells, s.ReturnHops, s.ReturnsLastUpdate, s.ReturnSuccessesLastUpdate,
                     s.ReturningShare.ToString("F4", CultureInfo.InvariantCulture), s.PowerOnReturns, s.PowerOnReturnSuccesses, s.BestPowerOnHops);
+            }
+
+            if (this.robust != null)
+            {
+                line += "," + string.Join(",",
+                    s.RobustStart, s.RouteCells, s.RobustGamesLastUpdate, s.RobustSuccessesLastUpdate, s.PowerOnGames, s.PowerOnSuccesses, s.FurthestFromPowerOn);
             }
 
             File.AppendAllText(path, line + Environment.NewLine);
@@ -804,6 +1022,9 @@ namespace MICE.ML
 
             /// <summary>Goal-conditioned runs: the return distance and counts (null in other runs).</summary>
             public ReturnCurriculumState? Returns { get; set; }
+
+            /// <summary>Robustification runs: the backward curriculum's s and counts (null in other runs).</summary>
+            public RobustCurriculumState? Robust { get; set; }
         }
 
         /// <summary>
@@ -843,6 +1064,7 @@ namespace MICE.ML
                 BestGameProgress = this.status.BestGameProgress,
                 BestProgress = this.status.BestProgress,
                 Returns = this.curriculum == null ? null : ReturnCurriculumState.From(this.curriculum),
+                Robust = this.robust == null ? null : RobustCurriculumState.From(this.robust),
             };
             File.WriteAllText(Path.Combine(temp, "state.json"), JsonSerializer.Serialize(state, TrainingConfig.JsonOptions));
 
@@ -857,6 +1079,9 @@ namespace MICE.ML
             this.archive?.Save(temp);
             this.visitCounts.Save(Path.Combine(temp, "visits.bin"));
             this.WriteFrontier();
+            this.WriteHardHops();
+            this.worldModel?.save(Path.Combine(temp, WorldModelFile));
+            this.MeasureWorldModel();
 
             if (Directory.Exists(previous))
             {
@@ -933,6 +1158,8 @@ namespace MICE.ML
             this.optimizer.Dispose();
             this.policy.Dispose();
             this.curiosity.Dispose();
+            this.worldModelOptimizer?.Dispose();
+            this.worldModel?.Dispose();
         }
     }
 }

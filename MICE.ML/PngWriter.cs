@@ -37,6 +37,40 @@ namespace MICE.ML
                 }
             }
 
+            WriteRgb(path, width, height, raw);
+        }
+
+        /// <summary>
+        /// Writes up to <paramref name="columns"/> grey pictures per row (<paramref name="size"/> x <paramref name="size"/>
+        /// bytes each, 0..255), each blown up <paramref name="scale"/> times, as one picture.
+        /// </summary>
+        public static void WriteGrey(string path, IReadOnlyList<byte[]> pictures, int size, int columns, int scale)
+        {
+            int cell = size * scale;
+            int rows = (pictures.Count + columns - 1) / columns;
+            int width = cell * Math.Min(columns, pictures.Count), height = cell * rows;
+            var raw = new byte[height * (width * 3 + 1)];
+            for (int y = 0; y < height; y++)
+            {
+                int line = y * (width * 3 + 1);
+                for (int x = 0; x < width; x++)
+                {
+                    int index = (y / cell) * columns + x / cell;
+                    byte grey = index < pictures.Count ? pictures[index][(y % cell / scale) * size + x % cell / scale] : (byte)0;
+                    int o = line + 1 + x * 3;
+                    raw[o] = raw[o + 1] = raw[o + 2] = grey;
+                }
+            }
+
+            WriteRgb(path, width, height, raw);
+        }
+
+        /// <summary>
+        /// Writes filtered RGB rows (a 0 filter byte, then 3 bytes a pixel) as a PNG, through a file next to
+        /// <paramref name="path"/> that is then moved over it, so a reader never sees half a file.
+        /// </summary>
+        private static void WriteRgb(string path, int width, int height, byte[] raw)
+        {
             var temp = path + ".tmp";
             using (var file = File.Create(temp))
             {

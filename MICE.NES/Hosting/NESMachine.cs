@@ -56,6 +56,12 @@ namespace MICE.Nintendo.Hosting
         public byte[] Screen => this.NES.Screen;
 
         /// <summary>
+        /// Gets the background tile number in each 8x8 square of the last frame (32 x 30, row by row): the screen as the
+        /// game built it from tiles, without sprites.
+        /// </summary>
+        public byte[] BackgroundTiles => this.NES.BackgroundTiles;
+
+        /// <summary>
         /// Gets the console's 2 KB of internal RAM ($0000-$07FF), for tools that watch a game's state. Reading it has
         /// no side effects on the emulated bus; don't write to it.
         /// </summary>

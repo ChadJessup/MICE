@@ -32,6 +32,12 @@ namespace MICE.PPU.RicohRP2C02.Handlers
         private bool attributeLatchLow;
         private bool attributeLatchHigh;
 
+        // Which tile the shift registers' two bytes came from, and the shifts since the last reload, so the tile under
+        // the pixel being drawn is known (for the background tile map; not part of the PPU's real state).
+        private byte tileInHighByte;
+        private byte tileInLowByte;
+        private int shiftsSinceReload;
+
         public BackgroundHandler(
             IPPUMemoryMap ppuMemoryMap,
             PPURegisters registers,
@@ -208,6 +214,7 @@ namespace MICE.PPU.RicohRP2C02.Handlers
             this.patternHigh = (ushort)((this.patternHigh << 1) | 1);
             this.attributeLow = (byte)((this.attributeLow << 1) | (this.attributeLatchLow ? 1 : 0));
             this.attributeHigh = (byte)((this.attributeHigh << 1) | (this.attributeLatchHigh ? 1 : 0));
+            this.shiftsSinceReload++;
         }
 
         /// <summary>
@@ -220,7 +227,17 @@ namespace MICE.PPU.RicohRP2C02.Handlers
             this.patternHigh = (ushort)((this.patternHigh & 0xFF00) | this.highTileByte);
             this.attributeLatchLow = (this.attributeBits & 0x01) != 0;
             this.attributeLatchHigh = (this.attributeBits & 0x02) != 0;
+            this.tileInHighByte = this.tileInLowByte;
+            this.tileInLowByte = this.nameTableByte;
+            this.shiftsSinceReload = 0;
         }
+
+        /// <summary>
+        /// Gets the nametable tile number of the background pixel at the current dot (the tile it is drawn from).
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public byte GetPixelTile()
+            => this.scrollHandler.FineXScroll + this.shiftsSinceReload < 8 ? this.tileInHighByte : this.tileInLowByte;
 
         /// <summary>
         /// Gets the background pixel at the current dot as a 4-bit palette index (palette * 4 + color), 0 if transparent.

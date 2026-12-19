@@ -53,14 +53,22 @@ namespace MICE.ML
         private long startSteps;
         private ulong? startCell;
 
-        // The cell this game was in most recently (the parent of the next new cell it reaches).
+        // The cell this game was in most recently (the parent of the next new cell it reaches), and the RAM of the last
+        // step spent in a cell (where the player stood just before reaching the next one: the next cell's entry RAM).
         private ulong? previousCell;
+        private readonly byte[] lastCellRam = new byte[0x800];
+        private bool hasLastCellRam;
 
-        // Goal-conditioned runs: the route still to walk, as (cell, goal features), and how the walk is going.
         private readonly bool goalConditioned;
         private readonly ReturnCurriculum? curriculum;
         private readonly int stateFeatureCount;
-        private readonly List<(ulong Key, float[] Goal)> route = [];
+        private readonly int[] entrySlots;
+        private readonly float[] nowGoal;
+
+        // Goal-conditioned runs: the route still to walk, as (cell, goal features, steps allowed to reach it, the cell it
+        // is reached from, whether its entry spot is known), and how the walk is going.
+        private readonly List<(ulong Key, float[] Goal, int Limit, ulong? From, bool HasEntry)> route = [];
+        private double lastPotential;
         private int routeIndex;
         private int subgoalSteps;
         private int hopsAttempted;
@@ -68,8 +76,16 @@ namespace MICE.ML
         private ulong targetKey;
         private long archiveStepsForRoute;
 
-        public NesEnvironment(byte[] rom, TrainingConfig config, int seed, GameProfile? profile = null, VisitCounts? visitCounts = null, CellArchive? archive = null, ReturnCurriculum? curriculum = null)
+        // Robustification runs: the route (its demonstration) and where this game started on it (-1 = power-on).
+        private readonly List<ArchiveCell>? robustRoute;
+        private readonly RobustCurriculum? robust;
+        private int robustStart;
+
+        public NesEnvironment(byte[] rom, TrainingConfig config, int seed, GameProfile? profile = null, VisitCounts? visitCounts = null, CellArchive? archive = null, ReturnCurriculum? curriculum = null,
+            List<ArchiveCell>? robustRoute = null, RobustCurriculum? robust = null)
         {
+            this.robustRoute = robust == null ? null : robustRoute;
+            this.robust = this.robustRoute == null ? null : robust;
             this.rom = rom;
             this.config = config;
             this.random = new Random(seed);
@@ -78,8 +94,10 @@ namespace MICE.ML
             this.archive = profile?.Cell == null ? null : archive;
             this.cellValues = new int[profile?.Cell?.Parts.Count ?? 0];
             this.stateFeatureCount = profile?.StateFeatures.Count ?? 0;
-            this.goalConditioned = UsesGoals(profile, config) && this.archive != null;
-            this.curriculum = this.goalConditioned ? curriculum ?? new ReturnCurriculum(config) : null;
+            this.entrySlots = profile?.EntrySlots ?? [];
+            this.nowGoal = new float[config.GoalSlots];
+            this.goalConditioned = UsesGoals(profile, config) && (this.archive != null || this.robust != null);
+            this.curriculum = this.goalConditioned && this.robust == null ? curriculum ?? new ReturnCurriculum(config) : null;
             this.Features = new float[FeatureCount(profile, config)];
             this.machine.LoadRom(this.rom);
             this.Reset();
@@ -97,7 +115,35 @@ namespace MICE.ML
         /// cell, the one after it) and the returning flag.
         /// </summary>
         public static int FeatureCount(GameProfile? profile, TrainingConfig config)
-            => (profile?.StateFeatures.Count ?? 0) + (UsesGoals(profile, config) ? 3 * config.GoalSlots + 1 : 0);
+            => (profile?.StateFeatures.Count ?? 0) + (UsesGoals(profile, config) ? 3 * config.GoalSlots + 1 : 0) + TileCount(config);
+
+        /// <summary>The background tile map's size: 32 tiles across, 30 down (see <see cref="NESMachine.BackgroundTiles"/>).</summary>
+        public const int TileColumns = 32;
+
+        public const int TileRows = 30;
+
+        /// <summary>
+        /// Gets the number of tile numbers at the end of the features: the whole tile map with <see cref="TrainingConfig.TileMap"/> on, else 0.
+        /// </summary>
+        public static int TileCount(TrainingConfig config) => config.TileMap ? TileColumns * TileRows : 0;
+
+        /// <summary>
+        /// Copies the last frame's background tile numbers to the end of the features (with the tile map on).
+        /// </summary>
+        private void WriteTiles()
+        {
+            if (!this.config.TileMap)
+            {
+                return;
+            }
+
+            var tiles = this.machine.BackgroundTiles;
+            int start = this.Features.Length - tiles.Length;
+            for (int i = 0; i < tiles.Length; i++)
+            {
+                this.Features[start + i] = tiles[i];
+            }
+        }
 
         /// <summary>
         /// Gets the network's features for the current moment (see <see cref="FeatureCount"/>; empty without a profile).
@@ -108,6 +154,11 @@ namespace MICE.ML
         /// Gets whether the game is walking to a target cell (the return phase of a goal-conditioned run).
         /// </summary>
         public bool Returning { get; private set; }
+
+        /// <summary>
+        /// Robustification: how the last finished game went (reached the target, route cells reached, steps, died).
+        /// </summary>
+        public (bool Reached, int Cells, long Steps, bool Died)? LastRouteGame { get; private set; }
 
         /// <summary>
         /// Gets whether the current game started from an archived cell rather than from power-on.
@@ -197,10 +248,15 @@ namespace MICE.ML
             this.progress?.Reset();
             this.gameCells.Clear();
             this.previousCell = null;
+            this.hasLastCellRam = false;
             this.Returning = false;
             this.route.Clear();
 
-            if (this.goalConditioned)
+            if (this.robust != null)
+            {
+                this.StartOnRoute();
+            }
+            else if (this.goalConditioned)
             {
                 this.StartWithGoal();
             }
@@ -221,6 +277,15 @@ namespace MICE.ML
             this.progress?.Update(this.machine.RAM);
             this.profile?.ReadFeatures(this.machine.RAM, this.Features);
             this.WriteGoalInputs(this.machine.RAM);
+            this.WriteTiles();
+
+            // The walk's shaping starts from the potential where the game starts.
+            this.lastPotential = 0;
+            if (this.Returning && this.profile?.Cell != null)
+            {
+                bool inCell = this.profile.Cell.TryRead(this.machine.RAM, this.cellValues, out var startKey);
+                this.lastPotential = this.EntryPotential(inCell, startKey, this.machine.RAM);
+            }
 
             Downsample(this.machine.Screen, this.lastFrame);
             for (int f = 0; f < StackedFrames; f++)
@@ -267,10 +332,10 @@ namespace MICE.ML
                 var goal = new float[this.config.GoalSlots];
                 if (full[i].Ram.Length > 0)
                 {
-                    this.profile!.ReadGoalFeatures(full[i].Ram, goal);
+                    this.profile!.ReadGoalFeatures(full[i].Ram, full[i].EntryRam, goal);
                 }
 
-                this.route.Add((full[i].Key, goal));
+                this.route.Add((full[i].Key, goal, this.HopLimit(full[i].Steps - (i > 0 ? full[i - 1].Steps : 0)), i > 0 ? full[i - 1].Key : null, full[i].EntryRam.Length > 0));
             }
 
             if (this.route.Count == 0)
@@ -292,6 +357,49 @@ namespace MICE.ML
             this.startCell = target.Key;
         }
 
+        /// <summary>
+        /// Robustification: starts at the cell the curriculum picks on the route (or powers on) and sets the rest of the
+        /// route, up to the target, as the cells to walk. The game ends at the target or when the walk fails.
+        /// </summary>
+        private void StartOnRoute()
+        {
+            var routeCells = this.robustRoute!;
+            this.robustStart = this.robust!.PickStart(this.random);
+            if (this.robustStart < 0)
+            {
+                this.PowerOn();
+            }
+            else
+            {
+                this.LoadCell(routeCells[this.robustStart]);
+            }
+
+            for (int i = this.robustStart + 1; i < routeCells.Count; i++)
+            {
+                var goal = new float[this.config.GoalSlots];
+                if (routeCells[i].Ram.Length > 0)
+                {
+                    this.profile!.ReadGoalFeatures(routeCells[i].Ram, routeCells[i].EntryRam, goal);
+                }
+
+                this.route.Add((routeCells[i].Key, goal, this.HopLimit(routeCells[i].Steps - (i > 0 ? routeCells[i - 1].Steps : 0)), i > 0 ? routeCells[i - 1].Key : null, routeCells[i].EntryRam.Length > 0));
+            }
+
+            this.Returning = true;
+            this.routeIndex = 0;
+            this.subgoalSteps = 0;
+            this.hopsAttempted = this.route.Count;
+            this.maxSteps = int.MaxValue;
+        }
+
+        /// <summary>
+        /// The steps a game gets to reach a route cell from the one before it: HopTimeoutFactor times what the archive's
+        /// own game took for that hop, but at least SubgoalTimeoutSteps and at most MaxSubgoalTimeoutSteps. A hop the
+        /// archive found only after a long search gets a long time; a quick one fails fast when the walk goes wrong.
+        /// </summary>
+        private int HopLimit(long archiveSteps)
+            => (int)Math.Clamp(archiveSteps * this.config.HopTimeoutFactor, this.config.SubgoalTimeoutSteps, Math.Max(this.config.SubgoalTimeoutSteps, this.config.MaxSubgoalTimeoutSteps));
+
         private void LoadCell(ArchiveCell cell)
         {
             this.machine.LoadState(cell.State);
@@ -304,6 +412,8 @@ namespace MICE.ML
             this.maxSteps = this.config.ArchiveEpisodeSteps;
             this.gameCells.Add(cell.Key);
             this.previousCell = cell.Key;
+            cell.Ram.AsSpan().CopyTo(this.lastCellRam);
+            this.hasLastCellRam = cell.Ram.Length == this.lastCellRam.Length;
             this.ArchiveStarts++;
         }
 
@@ -384,19 +494,26 @@ namespace MICE.ML
             // Archive the cell the first time this game is in it (the archive keeps the shortest way there, and the cell
             // the game was in just before as its parent).
             ulong key = 0;
-            bool inCell = this.archive != null && this.profile!.Cell!.TryRead(ram, this.cellValues, out key);
+            bool inCell = this.profile?.Cell != null && this.profile.Cell.TryRead(ram, this.cellValues, out key);
             if (inCell)
             {
-                if (this.gameCells.Add(key))
+                if (this.archive != null && this.gameCells.Add(key))
                 {
-                    this.archive!.Report(key, this.cellValues, this.machine.SaveState, ram, this.startScore + this.EpisodeReturn, this.startSteps + this.EpisodeSteps, this.startCell, this.previousCell);
+                    this.archive!.Report(key, this.cellValues, this.machine.SaveState, ram, this.hasLastCellRam ? this.lastCellRam : Array.Empty<byte>(), this.startScore + this.EpisodeReturn, this.startSteps + this.EpisodeSteps, this.startCell, this.previousCell);
                 }
 
                 this.previousCell = key;
+                ram.CopyTo(this.lastCellRam);
+                this.hasLastCellRam = true;
             }
 
-            this.LastTrainingReward = this.Returning ? this.WalkRoute(inCell, key) : this.LastReward;
+            // Walking to a goal pays for the route cells reached only; robustification also pays the game's progress, so
+            // the agent can learn to do better than the route on the way.
+            this.LastTrainingReward = !this.Returning ? this.LastReward
+                : this.robust != null ? this.WalkRoute(inCell, key, ram) + this.LastReward
+                : this.WalkRoute(inCell, key, ram);
             this.WriteGoalInputs(ram);
+            this.WriteTiles();
 
             bool endedByRule = this.profile?.EndsGame(ram) == true;
             if (endedByRule || this.EpisodeSteps >= this.maxSteps)
@@ -408,7 +525,7 @@ namespace MICE.ML
 
                 if (this.Returning)
                 {
-                    this.FinishReturn(reached: false);
+                    this.FinishReturn(reached: false, died: endedByRule);
                 }
 
                 this.Episodes++;
@@ -423,11 +540,13 @@ namespace MICE.ML
 
         /// <summary>
         /// One step of the return phase: pays for each route cell reached (skipping ahead up to PathWindow cells counts),
-        /// ends the walk at the target (with one more reward) or when the next cell takes too long, and returns the reward.
+        /// and for getting closer to the next cell's entry spot (see <see cref="EntryPotential"/>); ends the walk at the
+        /// target (with one more reward) or when the next cell takes too long, and returns the reward.
         /// </summary>
-        private double WalkRoute(bool inCell, ulong key)
+        private double WalkRoute(bool inCell, ulong key, ReadOnlySpan<byte> ram)
         {
             double reward = 0;
+            bool advanced = false;
             this.subgoalSteps++;
             if (inCell)
             {
@@ -439,6 +558,7 @@ namespace MICE.ML
                         reward += this.config.GoalReward * (j - this.routeIndex + 1);
                         this.routeIndex = j + 1;
                         this.subgoalSteps = 0;
+                        advanced = true;
                         break;
                     }
                 }
@@ -450,7 +570,17 @@ namespace MICE.ML
                 }
             }
 
-            if (this.subgoalSteps >= this.config.SubgoalTimeoutSteps)
+            // Shaping by potential (Ng et al. 1999): the change in closeness to the entry spot is paid, which can't change
+            // which walk is best. A new goal starts its own potential without a payment for the switch.
+            double potential = this.EntryPotential(inCell, key, ram);
+            if (!advanced)
+            {
+                reward += potential - this.lastPotential;
+            }
+
+            this.lastPotential = potential;
+
+            if (this.subgoalSteps >= this.route[this.routeIndex].Limit)
             {
                 this.FinishReturn(reached: false);
             }
@@ -459,11 +589,56 @@ namespace MICE.ML
         }
 
         /// <summary>
-        /// Ends the return phase: the outcome goes to the curriculum and the archive, and the game explores from where it
-        /// is for the usual time of a game started from a cell.
+        /// The shaping potential while walking: minus EntryShaping times the distance (in goal-slot units, 0..1 per axis)
+        /// from where the player is to the next cell's entry spot, while in the cell the next one is reached from; the
+        /// worst value (minus EntryShaping x 1.5) anywhere else, so wandering off the route costs and coming back pays.
+        /// 0 when shaping is off or the spot isn't known.
         /// </summary>
-        private void FinishReturn(bool reached)
+        private double EntryPotential(bool inCell, ulong key, ReadOnlySpan<byte> ram)
         {
+            if (this.config.EntryShaping <= 0 || this.entrySlots.Length == 0 || this.routeIndex >= this.route.Count)
+            {
+                return 0;
+            }
+
+            var next = this.route[this.routeIndex];
+            if (!next.HasEntry || next.From == null)
+            {
+                return 0;
+            }
+
+            if (!inCell || key != next.From)
+            {
+                return -this.config.EntryShaping * 1.5;
+            }
+
+            this.profile!.ReadGoalFeatures(ram, ram, this.nowGoal);
+            double squared = 0;
+            foreach (var slot in this.entrySlots)
+            {
+                double d = this.nowGoal[slot] - next.Goal[slot];
+                squared += d * d;
+            }
+
+            return -this.config.EntryShaping * Math.Sqrt(squared);
+        }
+
+        /// <summary>
+        /// Ends the return phase: the outcome goes to the curriculum and the archive, and the game explores from where it
+        /// is for the usual time of a game started from a cell. In robustification the game ends here instead, and the
+        /// outcome goes to the backward curriculum.
+        /// </summary>
+        private void FinishReturn(bool reached, bool died = false)
+        {
+            if (this.robust != null)
+            {
+                this.Returning = false;
+                this.LastRouteGame = (reached, this.routeIndex, this.EpisodeSteps, died);
+                this.robust.Report(this.robustStart, reached, this.routeIndex, this.EpisodeSteps, this.robustStart + 1 + this.routeIndex, died);
+                this.maxSteps = this.EpisodeSteps;
+                return;
+            }
+
             this.Returning = false;
             this.curriculum!.Report(this.hopsAttempted, this.routeIndex, reached, this.returnFromPowerOn, this.EpisodeSteps, this.archiveStepsForRoute);
             this.archive!.ReportReturn(this.targetKey, reached);
@@ -483,7 +658,7 @@ namespace MICE.ML
 
             int slots = this.config.GoalSlots;
             var inputs = this.Features.AsSpan(this.stateFeatureCount);
-            this.profile!.ReadGoalFeatures(ram, inputs[..slots]);
+            this.profile!.ReadGoalFeatures(ram, ram, inputs[..slots]);
             inputs[slots..].Clear();
             if (this.Returning)
             {

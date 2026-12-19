@@ -101,6 +101,11 @@ namespace MICE.Nintendo
         public InputHandler InputHandler { get; }
         public byte[] Screen { get; private set; } = new byte[256 * 240];
 
+        /// <summary>
+        /// The background tile number in each 8x8 square of the last finished frame (32 x 30, row by row).
+        /// </summary>
+        public byte[] BackgroundTiles { get; } = new byte[32 * 30];
+
         public bool IsPoweredOn => (this.CPU?.IsPowered ?? false) && (this.PPU?.IsPowered ?? false);
 
         public bool IsPaused { get; private set; }
@@ -457,6 +462,7 @@ namespace MICE.Nintendo
                 this.frameStartClock = this.CPU.CurrentCycle;
                 this.CurrentFrame = this.PPU.FrameNumber;
                 Array.Copy(this.PPU.ScreenData, this.Screen, this.PPU.ScreenData.Length);
+                Array.Copy(this.PPU.BackgroundTiles, this.BackgroundTiles, this.BackgroundTiles.Length);
 
                 // About once a second, keep battery-backed RAM on disk (only written if the game changed it), so a
                 // crash or a killed process loses at most a second of saving.

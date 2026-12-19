@@ -93,6 +93,13 @@ namespace MICE.PPU.RicohRP2C02
         public byte[] ScreenData { get; private set; } = new byte[256 * 240];
 
         /// <summary>
+        /// The background tile number shown in each 8x8 square of the screen (32 x 30, row by row), sampled at each
+        /// square's centre as the frame is drawn; 0 where the background is off. For observers (machine learning), not
+        /// part of the PPU's state.
+        /// </summary>
+        public byte[] BackgroundTiles { get; } = new byte[32 * 30];
+
+        /// <summary>
         /// Gets the Primary Object Attribute Memory (OAM) memory.
         /// This holds up to 64 sprites for the frame.
         /// </summary>
@@ -817,6 +824,10 @@ namespace MICE.PPU.RicohRP2C02
             var showSprites = (mask & 0x10) != 0 && (x >= 8 || (mask & 0x04) != 0);
 
             byte backgroundIndex = isRendering && showBackground ? this.BackgroundHandler.GetPixelIndex() : (byte)0;
+            if ((x & 7) == 4 && (y & 7) == 4)
+            {
+                this.BackgroundTiles[((y >> 3) << 5) | (x >> 3)] = isRendering && showBackground ? this.BackgroundHandler.GetPixelTile() : (byte)0;
+            }
 
             this.SpriteHandler.ClockPixel(isRendering, out var spriteIndex, out var isBehindBackground, out var isSpriteZero);
             if (!showSprites)

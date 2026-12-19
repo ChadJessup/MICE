@@ -87,8 +87,23 @@ namespace MICE.ML
         /// <summary>How many route cells ahead count when reached (skipping past one is fine).</summary>
         public int PathWindow { get; set; } = 3;
 
-        /// <summary>Steps allowed to reach the next route cell before the walk counts as failed and the game explores from there.</summary>
+        /// <summary>The shortest time limit for reaching the next route cell; past it the walk counts as failed (step 1 games then explore from there).</summary>
         public int SubgoalTimeoutSteps { get; set; } = 300;
+
+        /// <summary>
+        /// Each route cell's time limit is this many times the archive's own steps for that hop (clamped between
+        /// SubgoalTimeoutSteps and MaxSubgoalTimeoutSteps), so hops the archive found slowly get enough time.
+        /// </summary>
+        public double HopTimeoutFactor { get; set; } = 2.0;
+
+        /// <summary>The longest time limit one route cell can get.</summary>
+        public int MaxSubgoalTimeoutSteps { get; set; } = 3000;
+
+        /// <summary>
+        /// Walks are paid this much per unit of distance closed towards the next cell's entry spot (the profile's entry
+        /// goal features, e.g. where Link stood before entering); 0 = off. New goal runs (train --goals) use 0.5.
+        /// </summary>
+        public double EntryShaping { get; set; }
 
         /// <summary>d goes up when more than this share of returns of the full d hops succeed.</summary>
         public double CurriculumRaise { get; set; } = 0.7;
@@ -98,6 +113,54 @@ namespace MICE.ML
 
         /// <summary>Returns of the full d hops needed before d is judged.</summary>
         public int CurriculumWindow { get; set; } = 64;
+
+        // Robustification (the Backward Algorithm of Salimans & Chen 2018 over an archive route): see Docs\Robustification.md.
+
+        /// <summary>Explore: the usual run. Robustify: learn to play route.bin's route from power-on (made by the robustify command).</summary>
+        public RunMode Mode { get; set; } = RunMode.Explore;
+
+        /// <summary>Games start at a route cell in [s, s + StartWindow], so the later hops stay in practice.</summary>
+        public int StartWindow { get; set; } = 3;
+
+        /// <summary>s moves back when at least this share of the last CurriculumGames games from s reached the target.</summary>
+        public double MoveBackAt { get; set; } = 0.5;
+
+        /// <summary>s moves forward one hop when fewer than this share did.</summary>
+        public double MoveForwardAt { get; set; } = 0.2;
+
+        /// <summary>Games from s needed before s is judged.</summary>
+        public int CurriculumGames { get; set; } = 32;
+
+        /// <summary>Chance a game starts from power-on whatever s is (the honest test).</summary>
+        public double PowerOnChance { get; set; } = 0.1;
+
+        // Perception: the background tile map (train --tiles). See Docs\WorldModel.md and the tile notes in the step docs.
+
+        /// <summary>Gives the network the 32 x 30 background tile numbers of each frame (unlabelled; it learns what they mean).</summary>
+        public bool TileMap { get; set; }
+
+        // World model, stage 3a (train --world-model): learns how the game works beside PPO; changes nothing the agent
+        // does. See Docs\WorldModel.md.
+
+        /// <summary>Trains a world model (DreamerV3's RSSM) on everything played; the agent's learning is unchanged.</summary>
+        public bool WorldModel { get; set; }
+
+        /// <summary>Steps the replay buffer holds over all games (each about 7 KB plus its features).</summary>
+        public int ReplaySteps { get; set; } = 2_000_000;
+
+        /// <summary>Length of each training sequence, in agent steps.</summary>
+        public int WorldModelSequence { get; set; } = 64;
+
+        /// <summary>Sequences per world-model training step.</summary>
+        public int WorldModelBatch { get; set; } = 16;
+
+        /// <summary>World-model training steps after each PPO update.</summary>
+        public int WorldModelSteps { get; set; } = 8;
+
+        public double WorldModelLearningRate { get; set; } = 1e-4;
+
+        /// <summary>Steps in the replay buffer before the world model starts training.</summary>
+        public int WorldModelStart { get; set; } = 50_000;
 
         // Rollouts and PPO
 
@@ -153,5 +216,15 @@ namespace MICE.ML
         public static TrainingConfig Load(string path)
             => JsonSerializer.Deserialize<TrainingConfig>(File.ReadAllText(path), JsonOptions)
                ?? throw new InvalidDataException($"{path} holds no training settings.");
+    }
+}
+
+namespace MICE.ML
+{
+    /// <summary>What a run does: explore the game (with or without goals), or robustify one route.</summary>
+    public enum RunMode
+    {
+        Explore,
+        Robustify,
     }
 }

@@ -27,6 +27,13 @@ namespace MICE.ML
         public byte[] Ram { get; set; } = [];
 
         /// <summary>
+        /// The 2 KB of RAM from the moment just before the cell was reached on its route (not written to archive.json):
+        /// where the player stood, for entry goal features. Empty when it was reached straight after a start.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public byte[] EntryRam { get; set; } = [];
+
+        /// <summary>
         /// Whether <see cref="Parent"/> names a cell: the one the game was in just before reaching this one, on the
         /// route that set <see cref="Steps"/>. Cells reached first after power-on have none.
         /// </summary>
@@ -61,7 +68,7 @@ namespace MICE.ML
 
         internal ArchiveCell Copy(bool withState) => new()
         {
-            Key = this.Key, Values = this.Values, State = withState ? this.State : [], Ram = withState ? this.Ram : [],
+            Key = this.Key, Values = this.Values, State = withState ? this.State : [], Ram = withState ? this.Ram : [], EntryRam = withState ? this.EntryRam : [],
             HasParent = this.HasParent, Parent = this.Parent, Score = this.Score, Steps = this.Steps,
             GamesVisited = this.GamesVisited, TimesChosen = this.TimesChosen, ChosenSinceNew = this.ChosenSinceNew,
             CellsFound = this.CellsFound, FoundAtUpdate = this.FoundAtUpdate,
@@ -79,7 +86,7 @@ namespace MICE.ML
     /// </summary>
     public sealed class CellArchive
     {
-        private const int FormatVersion = 2;
+        private const int FormatVersion = 3;
 
         private readonly object gate = new();
         private readonly Dictionary<ulong, ArchiveCell> cells = [];
@@ -120,11 +127,11 @@ namespace MICE.ML
         public long TakeNewCellCount() => Interlocked.Exchange(ref this.newCells, 0);
 
         /// <summary>
-        /// Records that a game reached a cell (call once per cell per game). Keeps its state, RAM and parent when the cell
+        /// Records that a game reached a cell (call once per cell per game). Keeps its state, RAM, entry RAM and parent when the cell
         /// is new or the game got there in fewer steps from power-on. <paramref name="previousCell"/> is the cell the game
         /// was in just before (null right after power-on). Returns true when the cell is new.
         /// </summary>
-        public bool Report(ulong key, ReadOnlySpan<int> values, Func<byte[]> saveState, ReadOnlySpan<byte> ram, double score, long steps, ulong? startCell, ulong? previousCell)
+        public bool Report(ulong key, ReadOnlySpan<int> values, Func<byte[]> saveState, ReadOnlySpan<byte> ram, ReadOnlySpan<byte> entryRam, double score, long steps, ulong? startCell, ulong? previousCell)
         {
             lock (this.gate)
             {
@@ -138,6 +145,7 @@ namespace MICE.ML
                     {
                         cell.State = saveState();
                         cell.Ram = ram.ToArray();
+                        cell.EntryRam = entryRam.ToArray();
                         cell.Steps = steps;
                         cell.Score = score;
                         cell.HasParent = hasParent;
@@ -158,6 +166,7 @@ namespace MICE.ML
                     Values = values.ToArray(),
                     State = saveState(),
                     Ram = ram.ToArray(),
+                    EntryRam = entryRam.ToArray(),
                     HasParent = hasParent,
                     Parent = hasParent ? previousCell!.Value : 0,
                     Score = score,
@@ -344,6 +353,8 @@ namespace MICE.ML
                     writer.Write(cell.ReturnSuccesses);
                     writer.Write(cell.Ram.Length);
                     writer.Write(cell.Ram);
+                    writer.Write(cell.EntryRam.Length);
+                    writer.Write(cell.EntryRam);
                 }
             }
 
@@ -354,7 +365,7 @@ namespace MICE.ML
         }
 
         /// <summary>
-        /// Loads archive.bin from <paramref name="folder"/>: format 2, or format 1 (no RAM, parents or fingerprint).
+        /// Loads archive.bin from <paramref name="folder"/>: format 3, 2 (no entry RAM) or 1 (no RAM, parents or fingerprint).
         /// </summary>
         public void Load(string folder)
         {
@@ -366,7 +377,7 @@ namespace MICE.ML
 
             using var reader = new BinaryReader(File.OpenRead(path));
             int version = reader.ReadInt32();
-            if (version != 1 && version != FormatVersion)
+            if (version < 1 || version > FormatVersion)
             {
                 throw new InvalidDataException($"{path} is from another archive format.");
             }
@@ -401,6 +412,10 @@ namespace MICE.ML
                         cell.ReturnAttempts = reader.ReadInt64();
                         cell.ReturnSuccesses = reader.ReadInt64();
                         cell.Ram = reader.ReadBytes(reader.ReadInt32());
+                        if (version >= 3)
+                        {
+                            cell.EntryRam = reader.ReadBytes(reader.ReadInt32());
+                        }
                     }
 
                     this.cells[cell.Key] = cell;
@@ -481,6 +496,7 @@ namespace MICE.ML
                         Values = newValues[keep.Key],
                         State = keep.State,
                         Ram = keep.Ram,
+                        EntryRam = keep.EntryRam,
                         HasParent = parent != null,
                         Parent = parent ?? 0,
                         Score = keep.Score,

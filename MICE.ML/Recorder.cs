@@ -23,8 +23,18 @@ namespace MICE.ML
             CopyFolder(Path.Combine(runFolder, "checkpoint"), checkpoint);
             try
             {
+                // Robustification runs: every game walks the route from power-on, as the play command tests it.
+                List<ArchiveCell>? route = null;
+                RobustCurriculum? robust = null;
+                if (config.Mode == RunMode.Robustify)
+                {
+                    config.PowerOnChance = 1;
+                    route = RouteFile.Load(runFolder);
+                    robust = new RobustCurriculum(config, route.Count);
+                }
+
                 CellArchive? archive = null;
-                if (profile?.Cell != null)
+                if (profile?.Cell != null && route == null)
                 {
                     archive = new CellArchive(config.MaxArchiveCells);
                     archive.Load(checkpoint);
@@ -32,14 +42,14 @@ namespace MICE.ML
 
                 var device = torch.device(torch.cuda.is_available() ? "cuda" : "cpu");
                 int featureCount = NesEnvironment.FeatureCount(profile, config);
-                using var policy = new PolicyNetwork(NesEnvironment.Actions.Length, featureCount);
+                using var policy = new PolicyNetwork(NesEnvironment.Actions.Length, featureCount - NesEnvironment.TileCount(config), NesEnvironment.TileCount(config));
                 policy.load(Path.Combine(checkpoint, "policy.bin"));
                 policy.to(device);
                 policy.eval();
 
                 // Goal-conditioned runs: walk routes as far back as the run has got to (d from the checkpoint).
                 ReturnCurriculum? curriculum = null;
-                if (NesEnvironment.UsesGoals(profile, config))
+                if (NesEnvironment.UsesGoals(profile, config) && route == null)
                 {
                     curriculum = new ReturnCurriculum(config);
                     using var state = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(checkpoint, "state.json")));
@@ -53,7 +63,7 @@ namespace MICE.ML
                 var rom = File.ReadAllBytes(config.RomPath);
                 var visits = new VisitCounts();
                 var environments = Enumerable.Range(0, games)
-                    .Select(i => new NesEnvironment(rom, config, 4242 + i, profile, visits, archive, curriculum))
+                    .Select(i => new NesEnvironment(rom, config, 4242 + i, profile, route == null ? visits : null, archive, curriculum, route, robust))
                     .ToArray();
 
                 // Every frame of each game in this step, collected through the frame hook.

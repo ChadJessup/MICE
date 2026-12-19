@@ -186,3 +186,31 @@ untouched too; only new goal slots change what they see.
 - **Mode transitions:** a cell only counts in play (`$0012` = 5 outside, 11 in a cave; not paused). Scrolling is already
   handled by the cell's `when` rule.
 - **Sticky actions** (0.25) make routes noisier. They stay on: a policy that only works without them hasn't learned the world.
+
+## Added after the first run: per-hop time limits, position targets and the tile map
+
+These came from what zelda-x1 and the first robustification runs showed (2026-12-19): walks succeeded only about 12% of
+the time, and a route's last hop (a cave the archive found after 2,362 steps of wandering) was never reached in 300 steps.
+
+**Per-hop time limits.** Each route cell's limit is `HopTimeoutFactor` (2) times the archive's own steps for that hop,
+clamped between `SubgoalTimeoutSteps` (300) and `MaxSubgoalTimeoutSteps` (3,000). A cost seen in zelda-x1: failed walks
+now run longer, and the share of steps spent walking rose from 19% to 42%.
+
+**Position targets (entry spots).** Cells only say *which* room, not *where* in it, so a walk had nothing to aim at
+inside a room. Now:
+
+- Each archived cell keeps `EntryRam`: the RAM of the last step the game spent in a cell before first reaching this one,
+  i.e. where Link stood (the doorway, the cave mouth, the room edge, the item). Archive format 3; route files format 2.
+- Goal features can be marked `"entry": true`. For a goal cell they are read from its entry RAM, for the "now" block from
+  the current RAM. Zelda's are Link's x (`$0070`) and y (`$0084`), checked by walking Link right and down, in the spare
+  slots 24 and 25, so the network's size didn't change.
+- Walks are paid for getting closer to the next cell's entry spot by potential-based shaping (Ng et al. 1999), which
+  can't change which walk is best: the potential is `-EntryShaping × distance` while in the cell the next one is reached
+  from, and its worst value anywhere else, so wandering off costs and coming back pays. `EntryShaping` is 0.5 in new
+  goal runs (`train --goals`), 0 (off) in older ones.
+
+**The tile map (unlabelled).** `train --tiles` gives the network the 32 × 30 background tile numbers of each frame,
+recorded by the emulator's PPU as it draws (the tile under the centre of each 8 × 8 square), so scrolling, mirroring and
+every mapper are handled. Each tile number gets a learned 16-number vector (no labels: the network learns what each kind
+of tile is for), then two small convolutions. It's the "seeing things as things" input: a cave mouth is the same tile
+numbers wherever it is. Hidden entrances (bombable walls) look like ordinary tiles, as they do to a person.

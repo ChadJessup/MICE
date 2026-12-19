@@ -132,6 +132,66 @@ namespace MICE.ML
 
         public double ArchiveStepsPerHop { get; set; }
 
+        /// <summary>Whether this is a robustification run; the robust fields below are only set then.</summary>
+        public bool Robustify { get; set; }
+
+        /// <summary>s, as a route index: -1 = power-on, 0 = the first cell after it.</summary>
+        public int RobustStart { get; set; }
+
+        /// <summary>Cells on the route, the target last.</summary>
+        public int RouteCells { get; set; }
+
+        /// <summary>Whether games from power-on reach the target at least MoveBackAt of the time (the goal).</summary>
+        public bool RobustDone { get; set; }
+
+        /// <summary>The success rate from s that last moved s (or kept it); null until s is first judged.</summary>
+        public double? RobustLastRate { get; set; }
+
+        /// <summary>Games that finished in the last update, and those that reached the target.</summary>
+        public long RobustGamesLastUpdate { get; set; }
+
+        public long RobustSuccessesLastUpdate { get; set; }
+
+        /// <summary>Over the run, by hops from the start to the target: "reached of games (rate)".</summary>
+        public Dictionary<string, string> RobustByDistance { get; set; } = [];
+
+        /// <summary>Over the run: games from power-on, those that reached the target, mean and most route cells reached.</summary>
+        public long PowerOnGames { get; set; }
+
+        public long PowerOnSuccesses { get; set; }
+
+        public double MeanPowerOnCells { get; set; }
+
+        public int FurthestFromPowerOn { get; set; }
+
+        /// <summary>Steps from power-on to the target: successful games' mean, and the archive route's.</summary>
+        public double PowerOnStepsToTarget { get; set; }
+
+        public long RouteStepsToTarget { get; set; }
+
+        /// <summary>The route cells most games fail to reach, most failures first.</summary>
+        public List<string> HardHops { get; set; } = [];
+
+        /// <summary>Screens of the hard hops, written with each checkpoint.</summary>
+        public string? HardHopsPicture { get; set; }
+
+        /// <summary>Whether a world model trains in this run; the world-model fields below are only set then.</summary>
+        public bool WorldModel { get; set; }
+
+        /// <summary>Steps in the world model's replay buffer.</summary>
+        public long ReplaySteps { get; set; }
+
+        /// <summary>World-model training steps over this session.</summary>
+        public long WorldModelTrainingSteps { get; set; }
+
+        /// <summary>The world model's total loss and its parts, over the last update's training steps.</summary>
+        public double WorldModelLoss { get; set; }
+
+        public string? WorldModelLosses { get; set; }
+
+        /// <summary>How often the imagined cell is right k steps ahead (measured at checkpoints).</summary>
+        public Dictionary<string, string> WorldModelAccuracy { get; set; } = [];
+
         public string? LastCheckpoint { get; set; }
 
         public string? Snapshot { get; set; }

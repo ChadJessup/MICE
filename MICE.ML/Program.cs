@@ -3,12 +3,15 @@ using MICE.ML;
 
 // MICE.ML: teaches an agent to play a NES game from the screen alone, rewarded only for finding things it hasn't seen.
 //
-//   MICE.ML train --rom <file.nes> [--profile <game.json>] [--goals] [--run <folder>] [--envs N] [--threads N] [--max-steps N] [--device cuda|cpu]
+//   MICE.ML train --rom <file.nes> [--profile <game.json>] [--goals] [--tiles] [--world-model] [--run <folder>] [--envs N] [--threads N] [--max-steps N] [--device cuda|cpu]
 //   MICE.ML probe --rom <file.nes> --profile <game.json> [--machines N] [--steps N] [--out <folder>]
 //   MICE.ML status [--run <folder>]
 //   MICE.ML stop [--run <folder>]
 //   MICE.ML record [--run <folder>] [--games N] [--seconds N] [--from-archive 0..1] [--out <file.mp4>] [--ffmpeg <path>]
 //   MICE.ML rekey [--run <folder>]   (after a change to the cell definition; the run must be stopped)
+//   MICE.ML robustify --from <goal run> --run <new run> [--target "Part=value,..."] [--envs N] [--threads N] [--max-steps N] [--no-train]
+//   MICE.ML play [--run <robust run>] [--games N]
+//   MICE.ML dream [--run <world-model run>] [--games N] [--steps N]
 //
 // A run folder defaults to runs\<ROM file name> under the current folder; status and stop default to the run updated last.
 // Starting train on a folder that already has a run resumes it with the settings it was started with.
@@ -24,8 +27,111 @@ return command switch
     "probe" => Probe(options),
     "record" => Record(options),
     "rekey" => Rekey(options),
+    "robustify" => Robustify(options),
+    "play" => Play(options),
+    "dream" => Dream(options),
     _ => Help(),
 };
+
+static int Dream(Dictionary<string, string> options)
+{
+    var run = FindRun(options);
+    if (run == null)
+    {
+        Console.Error.WriteLine("No run found.");
+        return 2;
+    }
+
+    int games = int.Parse(options.GetValueOrDefault("games", "6"), CultureInfo.InvariantCulture);
+    int steps = int.Parse(options.GetValueOrDefault("steps", "48"), CultureInfo.InvariantCulture);
+    Console.WriteLine(Dreamer.Dream(run, games, steps));
+    return 0;
+}
+
+static int Robustify(Dictionary<string, string> options)
+{
+    if (!options.TryGetValue("from", out var from) || !options.TryGetValue("run", out var run))
+    {
+        Console.Error.WriteLine("robustify needs --from <goal run> and --run <new run folder>.");
+        return 2;
+    }
+
+    from = Path.GetFullPath(from);
+    run = Path.GetFullPath(run);
+    if (File.Exists(Path.Combine(run, "config.json")))
+    {
+        Console.Error.WriteLine($"{run} already has a run; resume it with: MICE.ML train --run \"{run}\"");
+        return 2;
+    }
+
+    var config = TrainingConfig.Load(Path.Combine(from, "config.json"));
+    var profile = string.IsNullOrWhiteSpace(config.GameProfilePath) ? null : GameProfile.Load(config.GameProfilePath);
+    if (!config.GoalConditioned || profile?.Cell == null || !NesEnvironment.UsesGoals(profile, config))
+    {
+        Console.Error.WriteLine($"{from} isn't a goal-conditioned run (train --goals); its policy can't follow a route.");
+        return 2;
+    }
+
+    var checkpoint = Path.Combine(from, "checkpoint");
+    var archive = new CellArchive(config.MaxArchiveCells);
+    archive.Load(checkpoint);
+    var target = RouteFile.PickTarget(archive, profile.Cell, options.GetValueOrDefault("target"));
+    if (target == null)
+    {
+        Console.Error.WriteLine("No archived cell matches the target.");
+        return 2;
+    }
+
+    var route = archive.Route(target.Key);
+    if (route.Any(c => c.Ram.Length == 0))
+    {
+        Console.Error.WriteLine("The route has cells without RAM (an archive from before goal-conditioned runs); it can't be followed.");
+        return 2;
+    }
+
+    // The new run: the goal run's settings, robustifying, no curiosity, a little less randomness.
+    config.Mode = RunMode.Robustify;
+    config.CuriosityCoefficient = 0;
+    config.EntropyCoefficient = 0.005;
+    config.MaxTotalSteps = 0;
+    if (options.TryGetValue("envs", out var envs)) config.Environments = int.Parse(envs, CultureInfo.InvariantCulture);
+    if (options.TryGetValue("threads", out var threads)) config.EmulatorThreads = int.Parse(threads, CultureInfo.InvariantCulture);
+
+    Directory.CreateDirectory(run);
+    RouteFile.Save(run, route, profile.Cell);
+    File.Copy(Path.Combine(checkpoint, "policy.bin"), Path.Combine(run, Trainer.InitialPolicyFile));
+    config.Save(Path.Combine(run, "config.json"));
+
+    Console.WriteLine($"Robustifying a {route.Count}-cell route from {from} ({target.Steps:N0} steps in on the archive's route):");
+    for (int i = 0; i < route.Count; i++)
+    {
+        Console.WriteLine($"  {i + 1,3}. {RouteFile.Describe(route[i], profile.Cell)}  ({route[i].Steps:N0} steps in)");
+    }
+
+    if (options.ContainsKey("no-train"))
+    {
+        Console.WriteLine($"Start it with: MICE.ML train --run \"{run}\"");
+        return 0;
+    }
+
+    var trainOptions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["run"] = run };
+    if (options.TryGetValue("max-steps", out var maxSteps)) trainOptions["max-steps"] = maxSteps;
+    return Train(trainOptions);
+}
+
+static int Play(Dictionary<string, string> options)
+{
+    var run = FindRun(options);
+    if (run == null)
+    {
+        Console.Error.WriteLine("No run found.");
+        return 2;
+    }
+
+    int games = int.Parse(options.GetValueOrDefault("games", "16"), CultureInfo.InvariantCulture);
+    Console.WriteLine(Player.Play(run, games));
+    return 0;
+}
 
 static int Rekey(Dictionary<string, string> options)
 {
@@ -122,7 +228,14 @@ static int Train(Dictionary<string, string> options)
         if (options.TryGetValue("device", out var device)) config.Device = device;
         if (options.TryGetValue("seed", out var seed)) config.Seed = int.Parse(seed, CultureInfo.InvariantCulture);
         if (options.TryGetValue("profile", out var profile)) config.GameProfilePath = Path.GetFullPath(profile);
-        if (options.ContainsKey("goals")) config.GoalConditioned = true;
+        if (options.ContainsKey("goals"))
+        {
+            config.GoalConditioned = true;
+            config.EntryShaping = 0.5;
+        }
+
+        if (options.ContainsKey("tiles")) config.TileMap = true;
+        if (options.ContainsKey("world-model")) config.WorldModel = true;
         Directory.CreateDirectory(run);
         config.Save(configPath);
         Console.WriteLine($"Starting a new run in {run}.");
@@ -215,6 +328,36 @@ static int Status(Dictionary<string, string> options)
         Console.WriteLine($"Frontier:         {status.Frontier}");
     }
 
+    if (status.WorldModel)
+    {
+        Console.WriteLine($"World model:      {status.ReplaySteps:N0} steps remembered, {status.WorldModelTrainingSteps:N0} training steps this session" +
+            (status.WorldModelLosses == null ? " (training starts once enough play is remembered)" : $", loss {status.WorldModelLoss:G4} ({status.WorldModelLosses})"));
+        if (status.WorldModelAccuracy.Count > 0)
+        {
+            Console.WriteLine($"  cell right:     {string.Join(", ", status.WorldModelAccuracy.Select(a => $"{a.Key}: {a.Value}"))}");
+        }
+    }
+
+    if (status.Robustify)
+    {
+        var start = status.RobustStart < 0 ? "power-on" : $"cell {status.RobustStart + 1}";
+        Console.WriteLine($"Robustify:        start {start} of {status.RouteCells} route cells ({(status.RobustLastRate is double rate ? $"last judged at {rate:P0} reaching the target" : "not judged yet")}){(status.RobustDone ? ", DONE: power-on games reach the target" : "")}");
+        Console.WriteLine($"  last update:    {status.RobustSuccessesLastUpdate} of {status.RobustGamesLastUpdate} finished games reached the target");
+        Console.WriteLine($"  by hops to go:  {string.Join(", ", status.RobustByDistance.Select(r => $"{r.Key}: {r.Value}"))}");
+        Console.WriteLine($"  from power-on:  {status.PowerOnSuccesses:N0} of {status.PowerOnGames:N0} reached the target, {status.MeanPowerOnCells:F1} cells on average, furthest {status.FurthestFromPowerOn}");
+        Console.WriteLine($"  steps:          {status.PowerOnStepsToTarget:N0} from power-on to the target (successful games), {status.RouteStepsToTarget:N0} on the archive's route");
+        if (status.HardHops.Count > 0)
+        {
+            Console.WriteLine("  hard hops:");
+            foreach (var hop in status.HardHops)
+            {
+                Console.WriteLine($"    {hop}");
+            }
+
+            Console.WriteLine($"  hard-hop screens: {status.HardHopsPicture}");
+        }
+    }
+
     if (status.GoalConditioned)
     {
         Console.WriteLine($"Returns:          d = {status.ReturnHops} hops ({(status.LastCurriculumRate is double rate ? $"last judged at {rate:P0} success" : "not judged yet")}), {status.ReturnSuccessesLastUpdate} of {status.ReturnsLastUpdate} reached their target last update, {status.ReturningShare:P0} of steps spent walking");
@@ -268,12 +411,15 @@ static int Probe(Dictionary<string, string> options)
 
 static int Help()
 {
-    Console.WriteLine("MICE.ML train --rom <file.nes> [--profile <game.json>] [--goals] [--run <folder>] [--envs N] [--threads N] [--max-steps N] [--device cuda|cpu] [--seed N]");
+    Console.WriteLine("MICE.ML train --rom <file.nes> [--profile <game.json>] [--goals] [--tiles] [--world-model] [--run <folder>] [--envs N] [--threads N] [--max-steps N] [--device cuda|cpu] [--seed N]");
     Console.WriteLine("MICE.ML probe --rom <file.nes> --profile <game.json> [--machines N] [--steps N] [--out <folder>]");
     Console.WriteLine("MICE.ML status [--run <folder>]");
     Console.WriteLine("MICE.ML stop [--run <folder>]");
     Console.WriteLine("MICE.ML record [--run <folder>] [--games N] [--seconds N] [--from-archive 0..1] [--out <file.mp4>] [--ffmpeg <path>]");
     Console.WriteLine("MICE.ML rekey [--run <folder>]");
+    Console.WriteLine("MICE.ML robustify --from <goal run> --run <new run> [--target \"Part=value,...\"] [--envs N] [--threads N] [--max-steps N] [--no-train]");
+    Console.WriteLine("MICE.ML play [--run <robust run>] [--games N]");
+    Console.WriteLine("MICE.ML dream [--run <world-model run>] [--games N] [--steps N]");
     return 2;
 }
 
