@@ -54,6 +54,12 @@ namespace MICE.Nintendo.Hosting
         public byte[] Screen => this.NES.Screen;
 
         /// <summary>
+        /// Gets the console's 2 KB of internal RAM ($0000-$07FF), for tools that watch a game's state. Reading it has
+        /// no side effects on the emulated bus; don't write to it.
+        /// </summary>
+        public ReadOnlySpan<byte> RAM => ((NESRawMemoryMap)this.NES.CPUMemoryMap).Data;
+
+        /// <summary>
         /// Gets the number of frames run since power-on.
         /// </summary>
         public long FrameNumber => this.NES.CurrentFrame;

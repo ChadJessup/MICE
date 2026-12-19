@@ -37,6 +37,10 @@ namespace MICE.ML
         private readonly TrainingStatus status;
         private readonly int stepsPerUpdate;
 
+        private readonly GameProfile? profile;
+        private readonly ConcurrentQueue<(double Return, int[] Values)> finishedGames = new();
+        private readonly Queue<(long Update, double Return)> recentGameReturns = new();
+
         private volatile bool stopRequested;
         private double previousTrainingHours;
         private long totalFramesAtStart;
@@ -56,9 +60,14 @@ namespace MICE.ML
 
             this.device = torch.device(config.Device);
 
+            if (!string.IsNullOrWhiteSpace(config.GameProfilePath))
+            {
+                this.profile = GameProfile.Load(config.GameProfilePath);
+            }
+
             var rom = File.ReadAllBytes(config.RomPath);
             this.environments = new NesEnvironment[config.Environments];
-            Parallel.For(0, config.Environments, this.ParallelOptions, i => this.environments[i] = new NesEnvironment(rom, config, config.Seed * 1000 + i));
+            Parallel.For(0, config.Environments, this.ParallelOptions, i => this.environments[i] = new NesEnvironment(rom, config, config.Seed * 1000 + i, this.profile));
 
             this.policy = new PolicyNetwork(NesEnvironment.Actions.Length);
             this.curiosity = new CuriosityNetworks();
@@ -84,6 +93,7 @@ namespace MICE.ML
                 RomPath = config.RomPath,
                 Device = config.Device,
                 StartedUtc = DateTime.UtcNow,
+                GameProfile = this.profile?.Name,
             };
         }
 
@@ -122,7 +132,10 @@ namespace MICE.ML
 
             var actions = new long[steps * n];
             var logProbs = new float[steps * n];
-            var values = new float[(steps + 1) * n];
+            var curiosityValues = new float[(steps + 1) * n];
+            var progressValues = new float[(steps + 1) * n];
+            var progressRewards = new float[steps * n];
+            var gameEnded = new bool[steps * n];
 
             while (!this.ShouldStop())
             {
@@ -135,19 +148,25 @@ namespace MICE.ML
                 for (int t = 0; t < steps && !this.ShouldStop(); t++)
                 {
                     this.CopyObservations(observations[t]);
-                    var chosen = this.Act(observations[t], values.AsSpan(t * n, n), logProbs.AsSpan(t * n, n));
+                    var chosen = this.Act(observations[t], curiosityValues.AsSpan(t * n, n), progressValues.AsSpan(t * n, n), logProbs.AsSpan(t * n, n));
                     chosen.CopyTo(actions, t * n);
                     foreach (var a in chosen)
                     {
                         actionCounts[a]++;
                     }
 
+                    int row = t * n;
                     Parallel.For(0, n, this.ParallelOptions, i =>
                     {
                         var environment = this.environments[i];
-                        if (environment.Step((int)chosen[i]))
+                        bool ended = environment.Step((int)chosen[i]);
+                        gameEnded[row + i] = ended;
+
+                        progressRewards[row + i] = (float)environment.LastReward;
+                        if (ended)
                         {
                             Interlocked.Increment(ref this.episodesFinishedThisUpdate);
+                            this.finishedGames.Enqueue((environment.LastEpisodeReturn, environment.LastEpisodeValues));
                         }
 
                         this.distinctScreens.TryAdd(environment.CoarseKey(), 0);
@@ -161,10 +180,11 @@ namespace MICE.ML
                 }
 
                 this.CopyObservations(observations[steps]);
-                this.Act(observations[steps], values.AsSpan(steps * n, n), new float[n]);
+                this.Act(observations[steps], curiosityValues.AsSpan(steps * n, n), progressValues.AsSpan(steps * n, n), new float[n]);
 
                 // 2. Learn from it.
-                var result = this.Learn(observations, actions, logProbs, values);
+                var result = this.Learn(observations, actions, logProbs, curiosityValues, progressValues, progressRewards, gameEnded);
+                this.UpdateProgressStatus(progressRewards);
 
                 // 3. Report.
                 this.status.Updates++;
@@ -203,7 +223,8 @@ namespace MICE.ML
                 Console.WriteLine(
                     $"{DateTime.Now:HH:mm:ss} update {this.status.Updates}  steps {this.status.TotalSteps:N0}  " +
                     $"{this.status.FramesPerSecond:F0} fps  screens {this.status.DistinctScreens:N0} (+{this.status.NewScreensLastUpdate})  " +
-                    $"curiosity {result.MeanCuriosity:G3}  predictor {result.PredictorLoss:G3}  entropy {result.Entropy:F2}");
+                    $"curiosity {result.MeanCuriosity:G3}  predictor {result.PredictorLoss:G3}  entropy {result.Entropy:F2}" +
+                    (this.profile == null ? "" : $"  progress {this.status.ProgressLastUpdate:F1} (best game {this.status.BestGameProgress:F1})"));
 
                 if (this.config.MaxTotalSteps > 0 && this.status.TotalSteps >= this.config.MaxTotalSteps)
                 {
@@ -238,6 +259,69 @@ namespace MICE.ML
 
         private long episodesFinishedThisUpdate;
 
+        /// <summary>
+        /// Folds the last update's progress into the status: totals, finished games, and the best values reached.
+        /// </summary>
+        private void UpdateProgressStatus(float[] progressRewards)
+        {
+            if (this.profile == null)
+            {
+                return;
+            }
+
+            this.status.ProgressLastUpdate = progressRewards.Sum();
+            long update = this.status.Updates + 1;
+
+            void Record(int[] values)
+            {
+                for (int t = 0; t < this.profile.Terms.Count && t < values.Length; t++)
+                {
+                    var term = this.profile.Terms[t];
+                    if (term.Kind == ProgressKind.Decrease)
+                    {
+                        continue;
+                    }
+
+                    if (!this.status.BestProgress.TryGetValue(term.Name, out var best) || values[t] > best)
+                    {
+                        this.status.BestProgress[term.Name] = values[t];
+                    }
+                }
+            }
+
+            while (this.finishedGames.TryDequeue(out var game))
+            {
+                this.recentGameReturns.Enqueue((update, game.Return));
+                this.status.BestGameProgress = Math.Max(this.status.BestGameProgress, game.Return);
+                Record(game.Values);
+            }
+
+            while (this.recentGameReturns.Count > 0 && this.recentGameReturns.Peek().Update <= update - 10)
+            {
+                this.recentGameReturns.Dequeue();
+            }
+
+            this.status.MeanGameProgress = this.recentGameReturns.Count == 0 ? 0 : this.recentGameReturns.Average(g => g.Return);
+
+            var current = new Dictionary<string, int>();
+            foreach (var environment in this.environments)
+            {
+                this.status.BestGameProgress = Math.Max(this.status.BestGameProgress, environment.EpisodeReturn);
+                var values = environment.CurrentValues;
+                Record(values);
+                for (int t = 0; t < this.profile.Terms.Count && t < values.Length; t++)
+                {
+                    var term = this.profile.Terms[t];
+                    if (term.Kind != ProgressKind.Decrease && (!current.TryGetValue(term.Name, out var best) || values[t] > best))
+                    {
+                        current[term.Name] = values[t];
+                    }
+                }
+            }
+
+            this.status.CurrentBestProgress = current;
+        }
+
         private bool ShouldStop() => this.stopRequested || File.Exists(Path.Combine(this.runFolder, "stop"));
 
         private void CopyObservations(byte[] destination)
@@ -251,19 +335,20 @@ namespace MICE.ML
         /// <summary>
         /// Picks an action for each game from the policy, filling in the value guesses and the chosen actions' log-probabilities.
         /// </summary>
-        private long[] Act(byte[] observations, Span<float> values, Span<float> logProbs)
+        private long[] Act(byte[] observations, Span<float> curiosityValues, Span<float> progressValues, Span<float> logProbs)
         {
             using var scope = torch.NewDisposeScope();
             using var noGrad = torch.no_grad();
 
             int n = this.environments.Length;
             var input = this.ToInput(observations, n);
-            var (logits, value) = this.policy.forward(input);
+            var (logits, curiosityValue, progressValue) = this.policy.forward(input);
             var logSoftmax = logits.log_softmax(-1);
             var chosen = torch.multinomial(logSoftmax.exp(), 1);
             var chosenLogProbs = logSoftmax.gather(1, chosen).squeeze(-1);
 
-            value.to(torch.float32).cpu().data<float>().CopyTo(values);
+            curiosityValue.cpu().data<float>().CopyTo(curiosityValues);
+            progressValue.cpu().data<float>().CopyTo(progressValues);
             chosenLogProbs.cpu().data<float>().CopyTo(logProbs);
             return chosen.squeeze(-1).cpu().data<long>().ToArray();
         }
@@ -274,7 +359,7 @@ namespace MICE.ML
 
         private readonly record struct LearnResult(double MeanCuriosity, double PredictorLoss, double PolicyLoss, double ValueLoss, double Entropy, double ClipFraction);
 
-        private LearnResult Learn(byte[][] observations, long[] actions, float[] oldLogProbs, float[] values)
+        private LearnResult Learn(byte[][] observations, long[] actions, float[] oldLogProbs, float[] values, float[] progressValues, float[] progressRewards, bool[] gameEnded)
         {
             int n = this.environments.Length, steps = this.config.RolloutSteps, total = steps * n;
             using var scope = torch.NewDisposeScope();
@@ -343,6 +428,26 @@ namespace MICE.ML
                 }
             }
 
+            // Progress advantages: counted per game, so a game's end cuts them off. Added to curiosity's, weighted.
+            var progressReturns = new float[total];
+            if (this.profile != null)
+            {
+                Array.Clear(lastAdvantage);
+                float gamma = (float)this.config.ProgressGamma, lambda = (float)this.config.GaeLambda;
+                for (int t = steps - 1; t >= 0; t--)
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        int k = t * n + i;
+                        float continues = gameEnded[k] ? 0f : 1f;
+                        float delta = progressRewards[k] + gamma * progressValues[(t + 1) * n + i] * continues - progressValues[k];
+                        lastAdvantage[i] = delta + gamma * lambda * continues * lastAdvantage[i];
+                        progressReturns[k] = lastAdvantage[i] + progressValues[k];
+                        advantages[k] = (float)(this.config.CuriosityCoefficient * advantages[k] + this.config.ProgressCoefficient * lastAdvantage[i]);
+                    }
+                }
+            }
+
             float advantageMean = advantages.Average();
             float advantageStd = (float)Math.Sqrt(advantages.Select(a => (a - advantageMean) * (a - advantageMean)).Average() + 1e-8);
             for (int k = 0; k < total; k++)
@@ -362,6 +467,7 @@ namespace MICE.ML
             var oldLogProbTensor = torch.tensor(oldLogProbs, device: this.device);
             var advantageTensor = torch.tensor(advantages, device: this.device);
             var returnTensor = torch.tensor(returns, device: this.device);
+            var progressReturnTensor = torch.tensor(progressReturns, device: this.device);
 
             int minibatch = total / this.config.Minibatches;
             double policyLossSum = 0, valueLossSum = 0, entropySum = 0, predictorLossSum = 0, clipSum = 0;
@@ -378,7 +484,7 @@ namespace MICE.ML
                     var index = order.narrow(0, start, minibatch);
 
                     var input = observationTensor.index_select(0, index).to(torch.float32).div_(255.0f);
-                    var (logits, value) = this.policy.forward(input);
+                    var (logits, value, progressValue) = this.policy.forward(input);
                     var logSoftmax = logits.log_softmax(-1);
                     var newLogProbs = logSoftmax.gather(1, actionTensor.index_select(0, index).unsqueeze(-1)).squeeze(-1);
                     var entropy = -(logSoftmax.exp() * logSoftmax).sum(-1).mean();
@@ -388,6 +494,10 @@ namespace MICE.ML
                     var clipped = ratio.clamp(1 - this.config.ClipRange, 1 + this.config.ClipRange);
                     var policyLoss = -torch.minimum(ratio * advantage, clipped * advantage).mean();
                     var valueLoss = (value - returnTensor.index_select(0, index)).pow(2).mean();
+                    if (this.profile != null)
+                    {
+                        valueLoss = valueLoss + (progressValue - progressReturnTensor.index_select(0, index)).pow(2).mean();
+                    }
 
                     // The predictor learns from a share of the screens only, so it doesn't get used to them too fast.
                     var predictorError = this.curiosity.forward(normalizedNext.index_select(0, index));
@@ -506,6 +616,10 @@ namespace MICE.ML
             public double RewardCount { get; set; }
 
             public double[] DiscountedCuriosity { get; set; } = [];
+
+            public double BestGameProgress { get; set; }
+
+            public Dictionary<string, int> BestProgress { get; set; } = [];
         }
 
         /// <summary>
@@ -542,6 +656,8 @@ namespace MICE.ML
                 RewardVariance = this.rewardStats.Variance[0],
                 RewardCount = this.rewardStats.Count,
                 DiscountedCuriosity = this.discountedCuriosity,
+                BestGameProgress = this.status.BestGameProgress,
+                BestProgress = this.status.BestProgress,
             };
             File.WriteAllText(Path.Combine(temp, "state.json"), JsonSerializer.Serialize(state, TrainingConfig.JsonOptions));
 
@@ -593,6 +709,8 @@ namespace MICE.ML
             this.status.TotalFrames = state.TotalFrames;
             this.status.EpisodesFinished = state.EpisodesFinished;
             this.status.StartedUtc = state.StartedUtc;
+            this.status.BestGameProgress = state.BestGameProgress;
+            this.status.BestProgress = state.BestProgress ?? [];
             this.previousTrainingHours = state.TrainingHours;
             this.observationStats.Mean = state.ObservationMean;
             this.observationStats.Variance = state.ObservationVariance;

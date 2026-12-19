@@ -6,7 +6,7 @@ namespace MICE.ML
     /// <summary>
     /// One NES game as the agent sees it: it presses one of a fixed set of button combinations, the console runs a few
     /// frames, and the agent gets back the last four screens, shrunk to 84x84 grey levels. Nothing about the game itself
-    /// is known here: no score, no lives, no RAM addresses. A game ends only when its time runs out.
+    /// is known here unless a <see cref="GameProfile"/> is given, which turns RAM values into a progress reward. A game ends only when its time runs out.
     /// </summary>
     public sealed class NesEnvironment
     {
@@ -38,15 +38,44 @@ namespace MICE.ML
         private readonly Random random;
         private readonly byte[] previousFrame = new byte[FramePixels];
         private readonly byte[] lastFrame = new byte[FramePixels];
+        private readonly ProgressTracker? progress;
         private int lastAction;
 
-        public NesEnvironment(byte[] rom, TrainingConfig config, int seed)
+        public NesEnvironment(byte[] rom, TrainingConfig config, int seed, GameProfile? profile = null)
         {
             this.rom = rom;
             this.config = config;
             this.random = new Random(seed);
+            this.progress = profile == null ? null : new ProgressTracker(profile);
             this.Reset();
         }
+
+        /// <summary>
+        /// Gets the progress reward of the last step (0 without a game profile). It survives the reset that ends a game.
+        /// </summary>
+        public double LastReward { get; private set; }
+
+        /// <summary>
+        /// Gets the progress reward so far in this game.
+        /// </summary>
+        public double EpisodeReturn { get; private set; }
+
+        /// <summary>
+        /// Gets the progress reward of the last game that ended, and its profile terms' values (see <see cref="ProgressTracker.Values"/>).
+        /// </summary>
+        public double LastEpisodeReturn { get; private set; }
+
+        public int[] LastEpisodeValues { get; private set; } = [];
+
+        /// <summary>
+        /// Gets the profile terms' values in this game so far.
+        /// </summary>
+        public int[] CurrentValues => this.progress?.Values ?? [];
+
+        /// <summary>
+        /// Gets the console's RAM.
+        /// </summary>
+        public ReadOnlySpan<byte> RAM => this.machine.RAM;
 
         /// <summary>
         /// Gets the last four 84x84 screens, oldest first.
@@ -79,6 +108,8 @@ namespace MICE.ML
             this.machine.SetButtons(0);
             this.lastAction = 0;
             this.EpisodeSteps = 0;
+            this.EpisodeReturn = 0;
+            this.progress?.Reset();
 
             var noops = this.random.Next(this.config.MaxStartNoopFrames + 1);
             for (int i = 0; i < noops + 1; i++)
@@ -133,10 +164,15 @@ namespace MICE.ML
             Buffer.BlockCopy(this.Observation, FramePixels, this.Observation, 0, (StackedFrames - 1) * FramePixels);
             this.lastFrame.CopyTo(this.Observation, (StackedFrames - 1) * FramePixels);
 
+            this.LastReward = this.progress?.Update(this.machine.RAM) ?? 0;
+            this.EpisodeReturn += this.LastReward;
+
             this.EpisodeSteps++;
             if (this.EpisodeSteps >= this.config.MaxEpisodeSteps)
             {
                 this.Episodes++;
+                this.LastEpisodeReturn = this.EpisodeReturn;
+                this.LastEpisodeValues = (int[])this.CurrentValues.Clone();
                 this.Reset();
                 return true;
             }

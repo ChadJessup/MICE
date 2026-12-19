@@ -15,10 +15,25 @@ namespace MICE.ML
             WriteIndented = true,
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
             DefaultIgnoreCondition = JsonIgnoreCondition.Never,
+            Converters = { new JsonStringEnumConverter() },
         };
 
         /// <summary>The ROM the agent plays.</summary>
         public string RomPath { get; set; } = "";
+
+        /// <summary>
+        /// A game profile (see Games\) that turns RAM values into a progress reward on top of curiosity; empty = curiosity only.
+        /// </summary>
+        public string GameProfilePath { get; set; } = "";
+
+        /// <summary>Weight of the progress advantage when it is added to the curiosity advantage (the RND paper uses 2).</summary>
+        public double ProgressCoefficient { get; set; } = 2.0;
+
+        /// <summary>Weight of the curiosity advantage (the RND paper uses 1).</summary>
+        public double CuriosityCoefficient { get; set; } = 1.0;
+
+        /// <summary>Discount for progress rewards; progress is counted per game (a game's end stops it).</summary>
+        public double ProgressGamma { get; set; } = 0.999;
 
         // Environment
 
@@ -86,6 +101,7 @@ namespace MICE.ML
         /// <summary>"cuda" or "cpu".</summary>
         public string Device { get; set; } = "cuda";
 
+        [JsonIgnore]
         public int ResolvedEmulatorThreads => this.EmulatorThreads > 0 ? this.EmulatorThreads : Math.Max(1, Environment.ProcessorCount - 2);
 
         public void Save(string path) => File.WriteAllText(path, JsonSerializer.Serialize(this, JsonOptions));

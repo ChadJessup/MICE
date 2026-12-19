@@ -6,14 +6,16 @@ using static TorchSharp.torch.nn;
 namespace MICE.ML
 {
     /// <summary>
-    /// The agent: from the last four screens, the chance of pressing each button combination (policy) and how much
-    /// novelty it expects to find from here on (value). The convolution stack is the one from DeepMind's Atari work.
+    /// The agent: from the last four screens, the chance of pressing each button combination (policy), how much novelty
+    /// it expects to find from here on (curiosity value), and how much game progress it expects in this game (progress
+    /// value). The convolution stack is the one from DeepMind's Atari work.
     /// </summary>
-    public sealed class PolicyNetwork : Module<Tensor, (Tensor Logits, Tensor Value)>
+    public sealed class PolicyNetwork : Module<Tensor, (Tensor Logits, Tensor CuriosityValue, Tensor ProgressValue)>
     {
         private readonly Sequential body;
         private readonly Linear policy;
-        private readonly Linear value;
+        private readonly Linear curiosityValue;
+        private readonly Linear progressValue;
 
         public PolicyNetwork(int actions) : base(nameof(PolicyNetwork))
         {
@@ -24,7 +26,8 @@ namespace MICE.ML
                 Flatten(),
                 Linear(64 * 7 * 7, 512), ReLU());
             this.policy = Linear(512, actions);
-            this.value = Linear(512, 1);
+            this.curiosityValue = Linear(512, 1);
+            this.progressValue = Linear(512, 1);
             this.RegisterComponents();
 
             foreach (var module in this.modules())
@@ -43,16 +46,17 @@ namespace MICE.ML
 
             // Small first moves: a near-uniform policy and a near-zero value guess.
             init.orthogonal_(this.policy.weight, 0.01);
-            init.orthogonal_(this.value.weight, 1.0);
+            init.orthogonal_(this.curiosityValue.weight, 1.0);
+            init.orthogonal_(this.progressValue.weight, 1.0);
         }
 
         /// <summary>
         /// <paramref name="observations"/>: [batch, 4, 84, 84] grey levels scaled to 0..1.
         /// </summary>
-        public override (Tensor Logits, Tensor Value) forward(Tensor observations)
+        public override (Tensor Logits, Tensor CuriosityValue, Tensor ProgressValue) forward(Tensor observations)
         {
             var features = this.body.forward(observations);
-            return (this.policy.forward(features), this.value.forward(features).squeeze(-1));
+            return (this.policy.forward(features), this.curiosityValue.forward(features).squeeze(-1), this.progressValue.forward(features).squeeze(-1));
         }
     }
 

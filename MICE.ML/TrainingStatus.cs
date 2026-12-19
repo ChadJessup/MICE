@@ -47,6 +47,27 @@ namespace MICE.ML
 
         public double PredictorLoss { get; set; }
 
+        /// <summary>The game profile in use, if any.</summary>
+        public string? GameProfile { get; set; }
+
+        /// <summary>Progress reward collected by all games during the last update.</summary>
+        public double ProgressLastUpdate { get; set; }
+
+        /// <summary>Mean progress reward per finished game, over the games that finished in the last 10 updates.</summary>
+        public double MeanGameProgress { get; set; }
+
+        /// <summary>Best progress reward of a single game so far in the run.</summary>
+        public double BestGameProgress { get; set; }
+
+        /// <summary>
+        /// Per profile term, the best value one game has reached so far in the run (highest value, places visited, or
+        /// for "lost" terms the count in that same game).
+        /// </summary>
+        public Dictionary<string, int> BestProgress { get; set; } = [];
+
+        /// <summary>Per profile term, the best value among the games being played right now.</summary>
+        public Dictionary<string, int> CurrentBestProgress { get; set; } = [];
+
         public double PolicyLoss { get; set; }
 
         public double ValueLoss { get; set; }
@@ -67,8 +88,14 @@ namespace MICE.ML
 
         public void Save(string path)
         {
+            // Flushed to the disk before the swap, so a crash or power cut leaves the old file or the new one, never zeros.
             var temp = path + ".tmp";
-            File.WriteAllText(temp, JsonSerializer.Serialize(this, TrainingConfig.JsonOptions));
+            using (var file = new FileStream(temp, FileMode.Create, FileAccess.Write))
+            {
+                file.Write(System.Text.Encoding.UTF8.GetBytes(JsonSerializer.Serialize(this, TrainingConfig.JsonOptions)));
+                file.Flush(flushToDisk: true);
+            }
+
             File.Move(temp, path, overwrite: true);
         }
 

@@ -1,0 +1,101 @@
+{
+  "name": "The Legend of Zelda (USA)",
+  "notes": "RAM addresses from https://datacrystal.tcrf.net/wiki/The_Legend_of_Zelda/RAM_map, checked against MICE with the probe command. Terms only count during normal play (game mode $0012 = 5), so menus and the name screen don't count as progress.",
+  "terms": [
+    {
+      "name": "Screens and rooms visited",
+      "kind": "Visit",
+      "addresses": [ "0x0010", "0x00EB" ],
+      "reward": 0.2,
+      "when": "0x0012=5"
+    },
+    {
+      "name": "Heart containers",
+      "kind": "NewMax",
+      "addresses": [ "0x066F" ],
+      "mask": "0xF0",
+      "reward": 3.0,
+      "when": "0x0012=5"
+    },
+    {
+      "name": "Hearts lost",
+      "kind": "Decrease",
+      "addresses": [ "0x066F" ],
+      "mask": "0x0F",
+      "reward": -0.3,
+      "when": "0x0012=5"
+    },
+    {
+      "name": "Sword",
+      "kind": "NewMax",
+      "addresses": [ "0x0657" ],
+      "reward": 3.0,
+      "when": "0x0012=5"
+    },
+    {
+      "name": "Triforce pieces",
+      "kind": "NewMaxBits",
+      "addresses": [ "0x0671" ],
+      "reward": 10.0,
+      "when": "0x0012=5"
+    },
+    {
+      "name": "Dungeon maps",
+      "kind": "NewMaxBits",
+      "addresses": [ "0x0668" ],
+      "reward": 1.0,
+      "when": "0x0012=5"
+    },
+    {
+      "name": "Dungeon compasses",
+      "kind": "NewMaxBits",
+      "addresses": [ "0x0667" ],
+      "reward": 1.0,
+      "when": "0x0012=5"
+    },
+    {
+      "name": "Levels entered (overworld + dungeons)",
+      "kind": "Visit",
+      "addresses": [ "0x0010" ],
+      "reward": 2.0,
+      "when": "0x0012=5"
+    },
+    {
+      "name": "Keys",
+      "kind": "NewMax",
+      "addresses": [ "0x066E" ],
+      "reward": 0.3,
+      "when": "0x0012=5"
+    },
+    {
+      "name": "Bombs",
+      "kind": "NewMax",
+      "addresses": [ "0x0658" ],
+      "reward": 0.1,
+      "when": "0x0012=5"
+    },
+    {
+      "name": "Rupees",
+      "kind": "NewMax",
+      "addresses": [ "0x066D" ],
+      "reward": 0.02,
+      "when": "0x0012=5"
+    },
+    { "name": "Arrows", "kind": "NewMax", "addresses": [ "0x0659" ], "reward": 1.0, "when": "0x0012=5" },
+    { "name": "Bow", "kind": "NewMax", "addresses": [ "0x065A" ], "reward": 1.0, "when": "0x0012=5" },
+    { "name": "Candle", "kind": "NewMax", "addresses": [ "0x065B" ], "reward": 1.0, "when": "0x0012=5" },
+    { "name": "Whistle", "kind": "NewMax", "addresses": [ "0x065C" ], "reward": 1.0, "when": "0x0012=5" },
+    { "name": "Food", "kind": "NewMax", "addresses": [ "0x065D" ], "reward": 1.0, "when": "0x0012=5" },
+    { "name": "Potion or letter", "kind": "NewMax", "addresses": [ "0x065E" ], "reward": 1.0, "when": "0x0012=5" },
+    { "name": "Magic rod", "kind": "NewMax", "addresses": [ "0x065F" ], "reward": 1.0, "when": "0x0012=5" },
+    { "name": "Raft", "kind": "NewMax", "addresses": [ "0x0660" ], "reward": 1.0, "when": "0x0012=5" },
+    { "name": "Magic book", "kind": "NewMax", "addresses": [ "0x0661" ], "reward": 1.0, "when": "0x0012=5" },
+    { "name": "Ring", "kind": "NewMax", "addresses": [ "0x0662" ], "reward": 1.0, "when": "0x0012=5" },
+    { "name": "Step ladder", "kind": "NewMax", "addresses": [ "0x0663" ], "reward": 1.0, "when": "0x0012=5" },
+    { "name": "Magic key", "kind": "NewMax", "addresses": [ "0x0664" ], "reward": 1.0, "when": "0x0012=5" },
+    { "name": "Power bracelet", "kind": "NewMax", "addresses": [ "0x0665" ], "reward": 1.0, "when": "0x0012=5" },
+    { "name": "Boomerang", "kind": "NewMax", "addresses": [ "0x0674" ], "reward": 1.0, "when": "0x0012=5" },
+    { "name": "Magic boomerang", "kind": "NewMax", "addresses": [ "0x0675" ], "reward": 1.0, "when": "0x0012=5" },
+    { "name": "Magic shield", "kind": "NewMax", "addresses": [ "0x0676" ], "reward": 1.0, "when": "0x0012=5" }
+  ]
+}

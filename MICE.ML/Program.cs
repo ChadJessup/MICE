@@ -3,7 +3,8 @@ using MICE.ML;
 
 // MICE.ML: teaches an agent to play a NES game from the screen alone, rewarded only for finding things it hasn't seen.
 //
-//   MICE.ML train --rom <file.nes> [--run <folder>] [--envs N] [--threads N] [--max-steps N] [--device cuda|cpu]
+//   MICE.ML train --rom <file.nes> [--profile <game.json>] [--run <folder>] [--envs N] [--threads N] [--max-steps N] [--device cuda|cpu]
+//   MICE.ML probe --rom <file.nes> --profile <game.json> [--machines N] [--steps N] [--out <folder>]
 //   MICE.ML status [--run <folder>]
 //   MICE.ML stop [--run <folder>]
 //
@@ -18,6 +19,7 @@ return command switch
     "train" => Train(options),
     "status" => Status(options),
     "stop" => Stop(options),
+    "probe" => Probe(options),
     _ => Help(),
 };
 
@@ -54,6 +56,7 @@ static int Train(Dictionary<string, string> options)
         if (options.TryGetValue("threads", out var threads)) config.EmulatorThreads = int.Parse(threads, CultureInfo.InvariantCulture);
         if (options.TryGetValue("device", out var device)) config.Device = device;
         if (options.TryGetValue("seed", out var seed)) config.Seed = int.Parse(seed, CultureInfo.InvariantCulture);
+        if (options.TryGetValue("profile", out var profile)) config.GameProfilePath = Path.GetFullPath(profile);
         Directory.CreateDirectory(run);
         config.Save(configPath);
         Console.WriteLine($"Starting a new run in {run}.");
@@ -118,6 +121,15 @@ static int Status(Dictionary<string, string> options)
     Console.WriteLine($"Curiosity:        {status.MeanCuriosity:G4}  predictor loss {status.PredictorLoss:G4}");
     Console.WriteLine($"Policy:           entropy {status.Entropy:F3}  policy loss {status.PolicyLoss:G4}  value loss {status.ValueLoss:G4}  clipped {status.ClipFraction:P1}");
     Console.WriteLine($"Top actions:      {string.Join(", ", status.ActionShare.OrderByDescending(a => a.Value).Take(5).Select(a => $"{a.Key} {a.Value:P0}"))}");
+    if (status.GameProfile != null)
+    {
+        Console.WriteLine($"Game progress:    {status.GameProfile}: {status.ProgressLastUpdate:F1} last update, {status.MeanGameProgress:F2} per finished game, best game {status.BestGameProgress:F2}");
+        foreach (var (name, best) in status.BestProgress)
+        {
+            var now = status.CurrentBestProgress.GetValueOrDefault(name);
+            Console.WriteLine($"  {name,-38} best {best,4}   now {now,4}");
+        }
+    }
     Console.WriteLine($"Snapshot:         {status.Snapshot}");
     Console.WriteLine($"Checkpoint:       {status.LastCheckpoint}");
     if (status.Error != null)
@@ -142,9 +154,29 @@ static int Stop(Dictionary<string, string> options)
     return 0;
 }
 
+static int Probe(Dictionary<string, string> options)
+{
+    if (!options.TryGetValue("rom", out var rom) || !options.TryGetValue("profile", out var profilePath))
+    {
+        Console.Error.WriteLine("probe needs --rom and --profile.");
+        return 2;
+    }
+
+    int machines = int.Parse(options.GetValueOrDefault("machines", "12"), CultureInfo.InvariantCulture);
+    int steps = int.Parse(options.GetValueOrDefault("steps", "5000"), CultureInfo.InvariantCulture);
+    var output = Path.GetFullPath(options.GetValueOrDefault("out", Path.Combine("runs", "probe")));
+    Directory.CreateDirectory(output);
+
+    var profile = GameProfile.Load(profilePath);
+    var report = ProgressProbe.Run(File.ReadAllBytes(rom), profile, machines, steps, output);
+    Console.WriteLine(report);
+    return 0;
+}
+
 static int Help()
 {
-    Console.WriteLine("MICE.ML train --rom <file.nes> [--run <folder>] [--envs N] [--threads N] [--max-steps N] [--device cuda|cpu] [--seed N]");
+    Console.WriteLine("MICE.ML train --rom <file.nes> [--profile <game.json>] [--run <folder>] [--envs N] [--threads N] [--max-steps N] [--device cuda|cpu] [--seed N]");
+    Console.WriteLine("MICE.ML probe --rom <file.nes> --profile <game.json> [--machines N] [--steps N] [--out <folder>]");
     Console.WriteLine("MICE.ML status [--run <folder>]");
     Console.WriteLine("MICE.ML stop [--run <folder>]");
     return 2;

@@ -60,6 +60,7 @@ namespace MICE.ML
                 }
 
                 WriteChunk(file, "IEND", []);
+                file.Flush(flushToDisk: true);
             }
 
             File.Move(temp, path, overwrite: true);
