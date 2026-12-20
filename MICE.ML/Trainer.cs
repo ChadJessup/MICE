@@ -162,7 +162,7 @@ namespace MICE.ML
             this.environments = new NesEnvironment[config.Environments];
             Parallel.For(0, config.Environments, this.ParallelOptions, i => this.environments[i] = new NesEnvironment(this.rom, config, config.Seed * 1000 + i, this.profile, visits, this.archive, this.curriculum, this.robustRoute, this.robust));
 
-            this.policy = new PolicyNetwork(NesEnvironment.Actions.Length, this.featureCount - NesEnvironment.TileCount(config), NesEnvironment.TileCount(config));
+            this.policy = PolicyNetwork.Create(this.featureCount, config);
             this.curiosity = new CuriosityNetworks();
             if (hasCheckpoint)
             {
@@ -202,7 +202,9 @@ namespace MICE.ML
             if (config.WorldModel)
             {
                 // The world model learns beside the agent from a replay buffer of everything played; its optimizer is
-                // its own, so PPO is unchanged. It reads the state features and, in goal runs, the "now" goal slots.
+                // its own, so PPO is unchanged. It reads the state features and, in goal runs, the "now" goal slots:
+                // the leading part of the features only (ReplayBuffer.Add keeps that prefix), never the tile map, whose
+                // tile numbers sit at the end and aren't quantities to regress.
                 int modelFeatures = (this.profile?.StateFeatures.Count ?? 0) + (NesEnvironment.UsesGoals(this.profile, config) ? config.GoalSlots : 0);
                 if (modelFeatures == 0)
                 {

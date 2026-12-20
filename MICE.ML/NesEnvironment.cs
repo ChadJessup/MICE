@@ -115,7 +115,24 @@ namespace MICE.ML
         /// cell, the one after it) and the returning flag.
         /// </summary>
         public static int FeatureCount(GameProfile? profile, TrainingConfig config)
-            => (profile?.StateFeatures.Count ?? 0) + (UsesGoals(profile, config) ? 3 * config.GoalSlots + 1 : 0) + TileCount(config);
+            => (profile?.StateFeatures.Count ?? 0) + (UsesGoals(profile, config) ? 3 * config.GoalSlots + 1 : 0) + PerceptionCount(config);
+
+        /// <summary>
+        /// Gets the number of perception features at the end of the features: the tile map, then the sprites.
+        /// </summary>
+        public static int PerceptionCount(TrainingConfig config) => TileCount(config) + SpriteFeatureCount(config);
+
+        /// <summary>The number of sprites the PPU holds (OAM), each given to the network with <see cref="TrainingConfig.Sprites"/> on.</summary>
+        public const int SpriteSlots = 64;
+
+        /// <summary>
+        /// Numbers per sprite in the features: shown (0 or 1), kind (tile number + 256 x palette), x and y (0..1), and
+        /// flipped across and down (0 or 1).
+        /// </summary>
+        public const int SpriteValues = 6;
+
+        /// <summary>Gets the number of sprite features (after the tile map): all 64 sprites with sprites on, else 0.</summary>
+        public static int SpriteFeatureCount(TrainingConfig config) => config.Sprites ? SpriteSlots * SpriteValues : 0;
 
         /// <summary>The background tile map's size: 32 tiles across, 30 down (see <see cref="NESMachine.BackgroundTiles"/>).</summary>
         public const int TileColumns = 32;
@@ -128,20 +145,64 @@ namespace MICE.ML
         public static int TileCount(TrainingConfig config) => config.TileMap ? TileColumns * TileRows : 0;
 
         /// <summary>
-        /// Copies the last frame's background tile numbers to the end of the features (with the tile map on).
+        /// Gets how many kinds of square the tile map tells apart: 256 tile numbers, or 4 x 256 with
+        /// <see cref="TrainingConfig.TilePalettes"/> (tile number + 256 x background palette).
+        /// </summary>
+        public static int TileKinds(TrainingConfig config) => config.TilePalettes ? 4 * 256 : 256;
+
+        /// <summary>
+        /// Copies the last frame's background tile numbers (with their palettes, if <see cref="TrainingConfig.TilePalettes"/>)
+        /// to the end of the features (with the tile map on), then the sprites (with sprites on).
         /// </summary>
         private void WriteTiles()
         {
-            if (!this.config.TileMap)
+            int start = this.Features.Length - PerceptionCount(this.config);
+            if (this.config.TileMap)
+            {
+                var tiles = this.machine.BackgroundTiles;
+                var palettes = this.machine.BackgroundPalettes;
+                bool withPalettes = this.config.TilePalettes;
+                for (int i = 0; i < tiles.Length; i++)
+                {
+                    this.Features[start + i] = tiles[i] + (withPalettes ? 256 * palettes[i] : 0);
+                }
+
+                start += tiles.Length;
+            }
+
+            if (this.config.Sprites)
+            {
+                WriteSprites(this.machine.Sprites, this.machine.SpritesShown, this.Features.AsSpan(start, SpriteFeatureCount(this.config)));
+            }
+        }
+
+        /// <summary>
+        /// Writes the 64 OAM sprites as <see cref="SpriteValues"/> numbers each (see there). A sprite is shown if sprites
+        /// are on and its y is on screen (OAM y below 0xEF); unshown ones are all zeros.
+        /// </summary>
+        public static void WriteSprites(ReadOnlySpan<byte> oam, bool spritesShown, Span<float> output)
+        {
+            output.Clear();
+            if (!spritesShown)
             {
                 return;
             }
 
-            var tiles = this.machine.BackgroundTiles;
-            int start = this.Features.Length - tiles.Length;
-            for (int i = 0; i < tiles.Length; i++)
+            for (int s = 0; s < SpriteSlots; s++)
             {
-                this.Features[start + i] = tiles[i];
+                byte y = oam[s * 4], tile = oam[s * 4 + 1], attributes = oam[s * 4 + 2], x = oam[s * 4 + 3];
+                if (y >= 0xEF)
+                {
+                    continue;
+                }
+
+                var values = output.Slice(s * SpriteValues, SpriteValues);
+                values[0] = 1;
+                values[1] = tile + 256 * (attributes & 0x03);
+                values[2] = x / 255f;
+                values[3] = (y + 1) / 239f;
+                values[4] = (attributes & 0x40) != 0 ? 1 : 0;
+                values[5] = (attributes & 0x80) != 0 ? 1 : 0;
             }
         }
 

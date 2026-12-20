@@ -166,6 +166,20 @@ namespace MICE.ML
         /// <summary>Gives the network the 32 x 30 background tile numbers of each frame (unlabelled; it learns what they mean).</summary>
         public bool TileMap { get; set; }
 
+        /// <summary>
+        /// With the tile map: each square is its tile number and its background palette together (1,024 kinds, not 256),
+        /// so the same tile in another palette can mean something else. Train --tiles turns it on for new runs; runs made
+        /// before it keep plain tile numbers, so their checkpoints still load.
+        /// </summary>
+        public bool TilePalettes { get; set; }
+
+        /// <summary>
+        /// Gives the network the frame's 64 sprites (enemies, people, items, the player): each one's tile number and
+        /// palette (unlabelled, learned like the tile map's squares), position and flips, as a set whose order doesn't
+        /// matter (train --sprites).
+        /// </summary>
+        public bool Sprites { get; set; }
+
         // World model, stage 3a (train --world-model): learns how the game works beside PPO; changes nothing the agent
         // does. See Docs\WorldModel.md.
 

@@ -62,6 +62,24 @@ namespace MICE.Nintendo.Hosting
         public byte[] BackgroundTiles => this.NES.BackgroundTiles;
 
         /// <summary>
+        /// Gets the background palette (0-3) of each square in <see cref="BackgroundTiles"/>: the same tile drawn in
+        /// another palette often means something else (ground of another kind, a dungeon's walls).
+        /// </summary>
+        public byte[] BackgroundPalettes => this.NES.BackgroundPalettes;
+
+        /// <summary>
+        /// Gets the 64 sprites of the last frame as the PPU's OAM holds them: y (top - 1; 0xEF or more is off screen),
+        /// tile number, attributes (palette in bits 0-1, behind the background in bit 5, flipped in bits 6-7) and x.
+        /// Enemies, people, items and the player are sprites.
+        /// </summary>
+        public byte[] Sprites => this.NES.Sprites;
+
+        /// <summary>
+        /// Gets whether sprites were switched on at the end of the last frame.
+        /// </summary>
+        public bool SpritesShown => this.NES.SpritesShown;
+
+        /// <summary>
         /// Gets the console's 2 KB of internal RAM ($0000-$07FF), for tools that watch a game's state. Reading it has
         /// no side effects on the emulated bus; don't write to it.
         /// </summary>

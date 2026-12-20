@@ -215,6 +215,26 @@ every mapper are handled. Each tile number gets a learned 16-number vector (no l
 of tile is for), then two small convolutions. It's the "seeing things as things" input: a cave mouth is the same tile
 numbers wherever it is. Hidden entrances (bombable walls) look like ordinary tiles, as they do to a person.
 
+**Tile palettes.** NES games draw the same tile in different background palettes to mean different things. The PPU
+now also records each square's palette (0-3, the attribute bits it draws that square with), and new `--tiles` runs
+(`tilePalettes` in config.json) give the network tile number + 256 × palette: 1,024 kinds of square instead of 256.
+In zelda-x3's 113 archived rooms, 55 of the 106 tile numbers on screen appear in more than one palette (163 kinds in
+all), so plain tile numbers merged about half of them. Runs made before this (zelda-x6, x7) keep plain tile numbers,
+so their checkpoints still load.
+
+**Sprites (unlabelled).** Enemies, people, items and the player are sprites, which the tile map leaves out; before
+this the network saw them only as blurry shapes in the 84 × 84 grey screens (the world model's dreams lose them within
+a few frames). `train --sprites` gives the network the frame's 64 sprites as the PPU's OAM holds them when the frame
+has been drawn (line 240, before the game's NMI copies in the next frame's): for each, whether it's shown (sprites on
+and y on screen), its kind (tile number + 256 × palette, learned like the tile map's squares), x, y and its two flips
+(which way it faces). Each sprite goes through the same small layers and the network takes the largest of each output
+over the shown sprites, so the set's order doesn't matter (games rotate OAM to share flicker). The world model doesn't
+read the tile map or the sprites: it keeps only the leading state and goal features.
+
+Checked on 8 of zelda-x3's archived rooms by drawing a box at each sprite read this way: the boxes sit on the
+octoroks, moblins, tektites, Link, the minimap's dot and the B/A items. Like background tiles, a sprite's tile number
+shows other graphics where the game loads other sprite graphics (Zelda: overworld and dungeon enemies).
+
 ## The morning of 2026-12-19: what moved walk success, and what didn't
 
 Walks were stuck at about 27% in every run, so a run of one-change experiments against zelda-x2 (goals, position

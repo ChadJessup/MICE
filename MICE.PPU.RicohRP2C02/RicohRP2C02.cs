@@ -100,6 +100,12 @@ namespace MICE.PPU.RicohRP2C02
         public byte[] BackgroundTiles { get; } = new byte[32 * 30];
 
         /// <summary>
+        /// The background palette (0-3) of each square in <see cref="BackgroundTiles"/>, sampled at the same dot; 0 where
+        /// the background is off. For observers, not part of the PPU's state.
+        /// </summary>
+        public byte[] BackgroundPalettes { get; } = new byte[32 * 30];
+
+        /// <summary>
         /// Gets the Primary Object Attribute Memory (OAM) memory.
         /// This holds up to 64 sprites for the frame.
         /// </summary>
@@ -206,6 +212,11 @@ namespace MICE.PPU.RicohRP2C02
 
         // PPUMASK bit 3 (show background) or bit 4 (show sprites).
         public bool IsRenderingEnabled => (this.Registers.PPUMASK.ReadInternal() & 0x18) != 0;
+
+        /// <summary>
+        /// Gets whether sprites are switched on (PPUMASK bit 4).
+        /// </summary>
+        public bool IsShowingSprites => (this.Registers.PPUMASK.ReadInternal() & 0x10) != 0;
 
         public bool IsPreRenderLine => this.ScanLine == -1;
         public bool IsVisibleLine => this.ScanLine >= 0 && this.ScanLine <= 239;
@@ -826,7 +837,10 @@ namespace MICE.PPU.RicohRP2C02
             byte backgroundIndex = isRendering && showBackground ? this.BackgroundHandler.GetPixelIndex() : (byte)0;
             if ((x & 7) == 4 && (y & 7) == 4)
             {
-                this.BackgroundTiles[((y >> 3) << 5) | (x >> 3)] = isRendering && showBackground ? this.BackgroundHandler.GetPixelTile() : (byte)0;
+                int square = ((y >> 3) << 5) | (x >> 3);
+                bool drawn = isRendering && showBackground;
+                this.BackgroundTiles[square] = drawn ? this.BackgroundHandler.GetPixelTile() : (byte)0;
+                this.BackgroundPalettes[square] = drawn ? this.BackgroundHandler.GetPixelPalette() : (byte)0;
             }
 
             this.SpriteHandler.ClockPixel(isRendering, out var spriteIndex, out var isBehindBackground, out var isSpriteZero);

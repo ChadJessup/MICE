@@ -3,7 +3,7 @@ using MICE.ML;
 
 // MICE.ML: teaches an agent to play a NES game from the screen alone, rewarded only for finding things it hasn't seen.
 //
-//   MICE.ML train --rom <file.nes> [--profile <game.json>] [--goals] [--self-imitation] [--tiles] [--world-model] [--run <folder>] [--envs N] [--threads N] [--max-steps N] [--device cuda|cpu]
+//   MICE.ML train --rom <file.nes> [--profile <game.json>] [--goals] [--self-imitation] [--tiles] [--sprites] [--world-model] [--run <folder>] [--envs N] [--threads N] [--max-steps N] [--device cuda|cpu]
 //   MICE.ML probe --rom <file.nes> --profile <game.json> [--machines N] [--steps N] [--out <folder>]
 //   MICE.ML status [--run <folder>]
 //   MICE.ML stop [--run <folder>]
@@ -234,7 +234,8 @@ static int Train(Dictionary<string, string> options)
             config.EntryShaping = 0.5;
         }
 
-        if (options.ContainsKey("tiles")) config.TileMap = true;
+        if (options.ContainsKey("tiles")) { config.TileMap = true; config.TilePalettes = true; }
+        if (options.ContainsKey("sprites")) config.Sprites = true;
         if (options.ContainsKey("self-imitation")) config.SelfImitation = true;
         if (options.ContainsKey("world-model")) config.WorldModel = true;
         Directory.CreateDirectory(run);
@@ -427,7 +428,7 @@ static int Probe(Dictionary<string, string> options)
 
 static int Help()
 {
-    Console.WriteLine("MICE.ML train --rom <file.nes> [--profile <game.json>] [--goals] [--self-imitation] [--tiles] [--world-model] [--run <folder>] [--envs N] [--threads N] [--max-steps N] [--device cuda|cpu] [--seed N]");
+    Console.WriteLine("MICE.ML train --rom <file.nes> [--profile <game.json>] [--goals] [--self-imitation] [--tiles] [--sprites] [--world-model] [--run <folder>] [--envs N] [--threads N] [--max-steps N] [--device cuda|cpu] [--seed N]");
     Console.WriteLine("MICE.ML probe --rom <file.nes> --profile <game.json> [--machines N] [--steps N] [--out <folder>]");
     Console.WriteLine("MICE.ML status [--run <folder>]");
     Console.WriteLine("MICE.ML stop [--run <folder>]");

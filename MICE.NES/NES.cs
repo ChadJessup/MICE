@@ -106,6 +106,21 @@ namespace MICE.Nintendo
         /// </summary>
         public byte[] BackgroundTiles { get; } = new byte[32 * 30];
 
+        /// <summary>
+        /// The background palette (0-3) of each square in <see cref="BackgroundTiles"/>.
+        /// </summary>
+        public byte[] BackgroundPalettes { get; } = new byte[32 * 30];
+
+        /// <summary>
+        /// The 64 sprites (OAM: y, tile, attributes, x for each) of the last finished frame.
+        /// </summary>
+        public byte[] Sprites { get; } = new byte[256];
+
+        /// <summary>
+        /// Gets whether sprites were switched on (PPUMASK) at the end of the last finished frame.
+        /// </summary>
+        public bool SpritesShown { get; private set; }
+
         public bool IsPoweredOn => (this.CPU?.IsPowered ?? false) && (this.PPU?.IsPowered ?? false);
 
         public bool IsPaused { get; private set; }
@@ -463,6 +478,12 @@ namespace MICE.Nintendo
                 this.CurrentFrame = this.PPU.FrameNumber;
                 Array.Copy(this.PPU.ScreenData, this.Screen, this.PPU.ScreenData.Length);
                 Array.Copy(this.PPU.BackgroundTiles, this.BackgroundTiles, this.BackgroundTiles.Length);
+                Array.Copy(this.PPU.BackgroundPalettes, this.BackgroundPalettes, this.BackgroundPalettes.Length);
+
+                // The frame has just been drawn (line 240) and the game's NMI hasn't copied the next frame's sprites in
+                // yet, so OAM still holds the sprites of this frame.
+                Array.Copy(this.PPU.PrimaryOAM.Data, this.Sprites, this.Sprites.Length);
+                this.SpritesShown = this.PPU.IsShowingSprites;
 
                 // About once a second, keep battery-backed RAM on disk (only written if the game changed it), so a
                 // crash or a killed process loses at most a second of saving.

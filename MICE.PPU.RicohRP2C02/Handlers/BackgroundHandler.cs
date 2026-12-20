@@ -240,6 +240,17 @@ namespace MICE.PPU.RicohRP2C02.Handlers
             => this.scrollHandler.FineXScroll + this.shiftsSinceReload < 8 ? this.tileInHighByte : this.tileInLowByte;
 
         /// <summary>
+        /// Gets the background palette (0-3, from the attribute table) of the tile at the current dot, whether or not this
+        /// pixel is transparent.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public byte GetPixelPalette()
+        {
+            var attributeBit = 7 - this.scrollHandler.FineXScroll;
+            return (byte)(((this.attributeLow >> attributeBit) & 1) | (((this.attributeHigh >> attributeBit) & 1) << 1));
+        }
+
+        /// <summary>
         /// Gets the background pixel at the current dot as a 4-bit palette index (palette * 4 + color), 0 if transparent.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

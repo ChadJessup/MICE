@@ -36,7 +36,7 @@ namespace MICE.ML
             {
                 var device = torch.device(torch.cuda.is_available() ? "cuda" : "cpu");
                 int featureCount = NesEnvironment.FeatureCount(profile, config);
-                using var policy = new PolicyNetwork(NesEnvironment.Actions.Length, featureCount - NesEnvironment.TileCount(config), NesEnvironment.TileCount(config));
+                using var policy = PolicyNetwork.Create(featureCount, config);
                 policy.load(policyFile);
                 policy.to(device);
                 policy.eval();
