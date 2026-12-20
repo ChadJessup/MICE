@@ -156,6 +156,14 @@ namespace MICE.ML
         public bool Returning { get; private set; }
 
         /// <summary>
+        /// Gets whether a walk to a target ended during the last step, and whether it reached the target (for
+        /// self-imitation, which keeps the walks that did).
+        /// </summary>
+        public bool WalkEndedThisStep { get; private set; }
+
+        public bool WalkReached { get; private set; }
+
+        /// <summary>
         /// Robustification: how the last finished game went (reached the target, route cells reached, steps, died).
         /// </summary>
         public (bool Reached, int Cells, long Steps, bool Died)? LastRouteGame { get; private set; }
@@ -444,6 +452,7 @@ namespace MICE.ML
         /// </summary>
         public bool Step(int action)
         {
+            this.WalkEndedThisStep = false;
             if (this.random.NextDouble() < this.config.StickyActionChance)
             {
                 action = this.lastAction;
@@ -499,7 +508,7 @@ namespace MICE.ML
             {
                 if (this.archive != null && this.gameCells.Add(key))
                 {
-                    this.archive!.Report(key, this.cellValues, this.machine.SaveState, ram, this.hasLastCellRam ? this.lastCellRam : Array.Empty<byte>(), this.startScore + this.EpisodeReturn, this.startSteps + this.EpisodeSteps, this.startCell, this.previousCell);
+                    this.archive!.Report(key, this.cellValues, this.machine.SaveState, ram, this.hasLastCellRam ? this.lastCellRam : Array.Empty<byte>(), this.startScore + this.EpisodeReturn, this.startSteps + this.EpisodeSteps, this.startCell, this.previousCell, this.profile!.Cell!.Preference(ram));
                 }
 
                 this.previousCell = key;
@@ -509,13 +518,21 @@ namespace MICE.ML
 
             // Walking to a goal pays for the route cells reached only; robustification also pays the game's progress, so
             // the agent can learn to do better than the route on the way.
+            // With walk safety on, a walk also pays for damage (the negative part of the progress reward: hearts lost) and
+            // pays WalkSafety more for dying on the way, so getting killed is worse than just not arriving.
+            bool endedByRule = this.profile?.EndsGame(ram) == true;
+            double safety = 0;
+            if (this.Returning && this.config.WalkSafety > 0)
+            {
+                safety = this.config.WalkSafety * (Math.Min(0, this.LastReward) - (endedByRule ? 1 : 0));
+            }
+
             this.LastTrainingReward = !this.Returning ? this.LastReward
                 : this.robust != null ? this.WalkRoute(inCell, key, ram) + this.LastReward
-                : this.WalkRoute(inCell, key, ram);
+                : this.WalkRoute(inCell, key, ram) + safety;
             this.WriteGoalInputs(ram);
             this.WriteTiles();
 
-            bool endedByRule = this.profile?.EndsGame(ram) == true;
             if (endedByRule || this.EpisodeSteps >= this.maxSteps)
             {
                 if (endedByRule)
@@ -547,7 +564,12 @@ namespace MICE.ML
         {
             double reward = 0;
             bool advanced = false;
-            this.subgoalSteps++;
+            // The time limit counts only steps spent in a cell: a screen scroll or an open menu doesn't use it up, so a
+            // walk that reaches an exit just as time runs out gets to see where the scroll leads.
+            if (inCell)
+            {
+                this.subgoalSteps++;
+            }
             if (inCell)
             {
                 int end = Math.Min(this.route.Count, this.routeIndex + Math.Max(1, this.config.PathWindow));
@@ -630,6 +652,8 @@ namespace MICE.ML
         /// </summary>
         private void FinishReturn(bool reached, bool died = false)
         {
+            this.WalkEndedThisStep = true;
+            this.WalkReached = reached;
             if (this.robust != null)
             {
                 this.Returning = false;
@@ -639,8 +663,26 @@ namespace MICE.ML
                 return;
             }
 
+            // How a failed walk failed: Link died, never left the cell the next goal is reached from, is in another cell
+            // (went the wrong way), or is between cells (a screen scroll, a menu).
+            var failure = WalkFailure.None;
+            if (!reached)
+            {
+                bool inCell = this.profile!.Cell!.TryRead(this.machine.RAM, this.cellValues, out var key);
+                var next = this.route[Math.Min(this.routeIndex, this.route.Count - 1)];
+                failure = died ? WalkFailure.Died
+                    : !inCell ? WalkFailure.BetweenCells
+                    : next.From == null || key == next.From ? WalkFailure.NeverLeft
+                    : WalkFailure.WrongCell;
+                if (failure == WalkFailure.BetweenCells)
+                {
+                    // Which of the cell's conditions didn't hold (e.g. the game mode during a scroll, or a menu open).
+                    this.curriculum!.CountBetweenCells(this.profile.Cell.DescribeConditions(this.machine.RAM));
+                }
+            }
+
             this.Returning = false;
-            this.curriculum!.Report(this.hopsAttempted, this.routeIndex, reached, this.returnFromPowerOn, this.EpisodeSteps, this.archiveStepsForRoute);
+            this.curriculum!.Report(this.hopsAttempted, this.routeIndex, reached, this.returnFromPowerOn, this.EpisodeSteps, this.archiveStepsForRoute, failure);
             this.archive!.ReportReturn(this.targetKey, reached);
             this.maxSteps = this.EpisodeSteps + this.config.ArchiveEpisodeSteps;
         }

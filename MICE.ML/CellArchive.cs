@@ -41,6 +41,10 @@ namespace MICE.ML
 
         public ulong Parent { get; set; }
 
+        /// <summary>How good the saved moment is to start from (the profile's cell preference, e.g. health); recomputed from the RAM on load.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public int Preference { get; set; }
+
         /// <summary>Progress reward collected from power-on to the saved state (over the chain of games that led here).</summary>
         public double Score { get; set; }
 
@@ -69,7 +73,7 @@ namespace MICE.ML
         internal ArchiveCell Copy(bool withState) => new()
         {
             Key = this.Key, Values = this.Values, State = withState ? this.State : [], Ram = withState ? this.Ram : [], EntryRam = withState ? this.EntryRam : [],
-            HasParent = this.HasParent, Parent = this.Parent, Score = this.Score, Steps = this.Steps,
+            HasParent = this.HasParent, Parent = this.Parent, Preference = this.Preference, Score = this.Score, Steps = this.Steps,
             GamesVisited = this.GamesVisited, TimesChosen = this.TimesChosen, ChosenSinceNew = this.ChosenSinceNew,
             CellsFound = this.CellsFound, FoundAtUpdate = this.FoundAtUpdate,
             ReturnAttempts = this.ReturnAttempts, ReturnSuccesses = this.ReturnSuccesses,
@@ -126,12 +130,29 @@ namespace MICE.ML
         /// </summary>
         public long TakeNewCellCount() => Interlocked.Exchange(ref this.newCells, 0);
 
+        /// <summary>Gets how many times a cell's start state was swapped for a preferred one (not a shorter route).</summary>
+        public long PreferredSwaps { get; private set; }
+
+        /// <summary>
+        /// Recomputes every cell's preference from its stored RAM (after loading, or when the profile's preference changes).
+        /// </summary>
+        public void RecomputePreference(CellDefinition definition)
+        {
+            lock (this.gate)
+            {
+                foreach (var cell in this.cells.Values)
+                {
+                    cell.Preference = cell.Ram.Length > 0 ? definition.Preference(cell.Ram) : 0;
+                }
+            }
+        }
+
         /// <summary>
         /// Records that a game reached a cell (call once per cell per game). Keeps its state, RAM, entry RAM and parent when the cell
         /// is new or the game got there in fewer steps from power-on. <paramref name="previousCell"/> is the cell the game
         /// was in just before (null right after power-on). Returns true when the cell is new.
         /// </summary>
-        public bool Report(ulong key, ReadOnlySpan<int> values, Func<byte[]> saveState, ReadOnlySpan<byte> ram, ReadOnlySpan<byte> entryRam, double score, long steps, ulong? startCell, ulong? previousCell)
+        public bool Report(ulong key, ReadOnlySpan<int> values, Func<byte[]> saveState, ReadOnlySpan<byte> ram, ReadOnlySpan<byte> entryRam, double score, long steps, ulong? startCell, ulong? previousCell, int preference = 0)
         {
             lock (this.gate)
             {
@@ -143,13 +164,29 @@ namespace MICE.ML
                     cell.GamesVisited++;
                     if (steps < cell.Steps)
                     {
-                        cell.State = saveState();
-                        cell.Ram = ram.ToArray();
+                        // A shorter route: it becomes the cell's route. Its moment becomes the start state unless the
+                        // kept one is preferred (healthier, with the profile's preference).
+                        if (preference >= cell.Preference)
+                        {
+                            cell.State = saveState();
+                            cell.Ram = ram.ToArray();
+                            cell.Preference = preference;
+                        }
+
                         cell.EntryRam = entryRam.ToArray();
                         cell.Steps = steps;
                         cell.Score = score;
                         cell.HasParent = hasParent;
                         cell.Parent = hasParent ? previousCell!.Value : 0;
+                    }
+                    else if (preference > cell.Preference && steps <= 2 * cell.Steps)
+                    {
+                        // Not shorter, but a better moment to start from (e.g. more health): only the start state changes;
+                        // the route, entry spot and steps stay the shortest known.
+                        cell.State = saveState();
+                        cell.Ram = ram.ToArray();
+                        cell.Preference = preference;
+                        this.PreferredSwaps++;
                     }
 
                     return false;
@@ -166,6 +203,7 @@ namespace MICE.ML
                     Values = values.ToArray(),
                     State = saveState(),
                     Ram = ram.ToArray(),
+                    Preference = preference,
                     EntryRam = entryRam.ToArray(),
                     HasParent = hasParent,
                     Parent = hasParent ? previousCell!.Value : 0,

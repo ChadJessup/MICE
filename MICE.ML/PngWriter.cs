@@ -97,7 +97,7 @@ namespace MICE.ML
                 file.Flush(flushToDisk: true);
             }
 
-            File.Move(temp, path, overwrite: true);
+            Retry.FileOperation(() => File.Move(temp, path, overwrite: true));
         }
 
         private static void WriteChunk(Stream stream, string type, byte[] data)

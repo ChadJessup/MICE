@@ -105,6 +105,12 @@ namespace MICE.ML
         /// </summary>
         public double EntryShaping { get; set; }
 
+        /// <summary>
+        /// Walks also pay for damage (the profile's negative progress terms, e.g. hearts lost) times this, and this much
+        /// more for dying on the way; 0 = off (walks then pay only for route cells and shaping).
+        /// </summary>
+        public double WalkSafety { get; set; }
+
         /// <summary>d goes up when more than this share of returns of the full d hops succeed.</summary>
         public double CurriculumRaise { get; set; } = 0.7;
 
@@ -134,6 +140,27 @@ namespace MICE.ML
         /// <summary>Chance a game starts from power-on whatever s is (the honest test).</summary>
         public double PowerOnChance { get; set; } = 0.1;
 
+        // Self-imitation learning (Oh et al. 2018) for goal walks (train --self-imitation): walks that reached their
+        // target are replayed, and the policy learns to repeat their actions where they did better than it expects.
+
+        /// <summary>Trains the policy on successful walks too (goal-conditioned and robustification runs).</summary>
+        public bool SelfImitation { get; set; }
+
+        /// <summary>Steps of successful walks kept (each about 28 KB with its four frames).</summary>
+        public int SelfImitationSteps { get; set; } = 30_000;
+
+        /// <summary>Steps per self-imitation minibatch.</summary>
+        public int SelfImitationBatch { get; set; } = 256;
+
+        /// <summary>Self-imitation minibatches after each PPO update.</summary>
+        public int SelfImitationUpdates { get; set; } = 4;
+
+        /// <summary>Weight of the self-imitation loss (its value part is weighted 0.01 of that, as in the paper).</summary>
+        public double SelfImitationWeight { get; set; } = 1.0;
+
+        /// <summary>Walks longer than this many steps aren't kept (their memory per game is reserved up front).</summary>
+        public int SelfImitationMaxWalk { get; set; } = 1000;
+
         // Perception: the background tile map (train --tiles). See Docs\WorldModel.md and the tile notes in the step docs.
 
         /// <summary>Gives the network the 32 x 30 background tile numbers of each frame (unlabelled; it learns what they mean).</summary>
@@ -146,7 +173,7 @@ namespace MICE.ML
         public bool WorldModel { get; set; }
 
         /// <summary>Steps the replay buffer holds over all games (each about 7 KB plus its features).</summary>
-        public int ReplaySteps { get; set; } = 2_000_000;
+        public int ReplaySteps { get; set; } = 600_000;
 
         /// <summary>Length of each training sequence, in agent steps.</summary>
         public int WorldModelSequence { get; set; } = 64;

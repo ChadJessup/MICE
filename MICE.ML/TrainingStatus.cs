@@ -86,6 +86,9 @@ namespace MICE.ML
         /// <summary>Cells in the archive of places to start games from (Go-Explore).</summary>
         public long ArchiveCells { get; set; }
 
+        /// <summary>This session: cells whose start state was swapped for a preferred one (e.g. healthier), not a shorter route.</summary>
+        public long PreferredSwaps { get; set; }
+
         public long NewCellsLastUpdate { get; set; }
 
         /// <summary>Games started from an archived cell during the last update.</summary>
@@ -119,6 +122,12 @@ namespace MICE.ML
 
         /// <summary>Over the run, per distance bucket (hops attempted): "successes of attempts (rate)".</summary>
         public Dictionary<string, string> ReturnsByDistance { get; set; } = [];
+
+        /// <summary>This session: failed walks by how they failed (Died, NeverLeft, WrongCell, BetweenCells).</summary>
+        public Dictionary<string, long> WalkFailures { get; set; } = [];
+
+        /// <summary>This session: walks that timed out between cells, by the cell condition addresses' values then (top 5).</summary>
+        public Dictionary<string, long> BetweenCellStates { get; set; } = [];
 
         /// <summary>Over the run: returns from power-on, those that reached the target, and the most hops one walked.</summary>
         public long PowerOnReturns { get; set; }
@@ -175,6 +184,19 @@ namespace MICE.ML
         /// <summary>Screens of the hard hops, written with each checkpoint.</summary>
         public string? HardHopsPicture { get; set; }
 
+        /// <summary>Whether self-imitation is on; the self-imitation fields below are only set then.</summary>
+        public bool SelfImitation { get; set; }
+
+        /// <summary>Steps of successful walks held, and successful walks kept over this session.</summary>
+        public long SelfImitationSteps { get; set; }
+
+        public long SelfImitationWalks { get; set; }
+
+        /// <summary>The last update's self-imitation loss, and the share of sampled steps that still beat the value (still teach something).</summary>
+        public double SelfImitationLoss { get; set; }
+
+        public double SelfImitationUseful { get; set; }
+
         /// <summary>Whether a world model trains in this run; the world-model fields below are only set then.</summary>
         public bool WorldModel { get; set; }
 
@@ -211,7 +233,7 @@ namespace MICE.ML
                 file.Flush(flushToDisk: true);
             }
 
-            File.Move(temp, path, overwrite: true);
+            Retry.FileOperation(() => File.Move(temp, path, overwrite: true));
         }
 
         public static TrainingStatus? Load(string path)

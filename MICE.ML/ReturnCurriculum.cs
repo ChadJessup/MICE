@@ -72,6 +72,14 @@ namespace MICE.ML
 
         public long[] Successes { get; set; } = new long[Buckets.Length];
 
+        /// <summary>Failed walks this session by how they failed, indexed by <see cref="WalkFailure"/>.</summary>
+        public long[] Failures { get; } = new long[Enum.GetValues<WalkFailure>().Length];
+
+        /// <summary>Walks that timed out between cells, by the values of the cell's condition addresses at the time.</summary>
+        public System.Collections.Concurrent.ConcurrentDictionary<string, long> BetweenCellStates { get; } = new();
+
+        public void CountBetweenCells(string state) => this.BetweenCellStates.AddOrUpdate(state, 1, (_, n) => n + 1);
+
         /// <summary>Returns from power-on over the whole run, and the most hops one of them walked.</summary>
         public long PowerOnAttempts { get; set; }
 
@@ -95,10 +103,15 @@ namespace MICE.ML
         /// Records one finished return: the hops it set out to walk, the hops it walked, whether it reached the target,
         /// whether it started from power-on, and for a success the steps it took and the archive's steps for the same hops.
         /// </summary>
-        public void Report(int hopsAttempted, int hopsWalked, bool reached, bool fromPowerOn, long steps, long archiveSteps)
+        public void Report(int hopsAttempted, int hopsWalked, bool reached, bool fromPowerOn, long steps, long archiveSteps, WalkFailure failure = WalkFailure.None)
         {
             lock (this.gate)
             {
+                if (failure != WalkFailure.None)
+                {
+                    this.Failures[(int)failure]++;
+                }
+
                 int bucket = Array.FindIndex(Buckets, b => hopsAttempted >= b.From && hopsAttempted <= b.To);
                 if (bucket >= 0)
                 {
@@ -182,5 +195,26 @@ namespace MICE.ML
                 return counts;
             }
         }
+    }
+}
+
+namespace MICE.ML
+{
+    /// <summary>How a walk to a target failed.</summary>
+    public enum WalkFailure
+    {
+        None,
+
+        /// <summary>Link died on the way.</summary>
+        Died,
+
+        /// <summary>Time ran out while still in the cell the next goal is reached from (never found the way out).</summary>
+        NeverLeft,
+
+        /// <summary>Time ran out in another cell (went the wrong way).</summary>
+        WrongCell,
+
+        /// <summary>Time ran out between cells (a screen scroll, a menu, paused).</summary>
+        BetweenCells,
     }
 }

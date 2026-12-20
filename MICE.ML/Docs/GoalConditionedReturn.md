@@ -214,3 +214,39 @@ recorded by the emulator's PPU as it draws (the tile under the centre of each 8 
 every mapper are handled. Each tile number gets a learned 16-number vector (no labels: the network learns what each kind
 of tile is for), then two small convolutions. It's the "seeing things as things" input: a cave mouth is the same tile
 numbers wherever it is. Hidden entrances (bombable walls) look like ordinary tiles, as they do to a person.
+
+## The morning of 2026-12-19: what moved walk success, and what didn't
+
+Walks were stuck at about 27% in every run, so a run of one-change experiments against zelda-x2 (goals, position
+targets, world model) looked for the reason. Each was compared at equal updates.
+
+| Change | Run | Result |
+|---|---|---|
+| Lower entropy bonus (0.003) | zelda-x4 | Lost: entropy didn't drop, walks 24%. |
+| More walk practice (10% explore-only games, 600-step explore after a walk) + self-imitation | zelda-x5 | Lost: walks 16%. |
+| Tile map | zelda-x6 | Small gain: about 30% against 26% at the same age, fewer deaths. |
+| **Self-imitation** (`--self-imitation`) | zelda-x3 | **Won:** 34-42% of walks, deaths a third as often, the most walks from power-on; explores about half as fast. First run to reach d = 2 (later back to 1). |
+| Self-imitation + tile map | zelda-x7 | Lost: 14-21%. The two interfere while the tile network is untrained. |
+| Self-imitation at 0.3 weight | zelda-x8 | Middling: 31%. |
+| **Self-imitation added to zelda-x2** (from update 1,759) | zelda-x2 | **Won:** 28% -> 35% of walks, exploring still going (96 -> 100 cells in the first hour). |
+
+**Measuring how walks fail.** `status` now splits failed walks into Died, NeverLeft (still in the cell the next goal
+is reached from), WrongCell and BetweenCells (with the cell condition values then). This showed:
+
+- **Deaths were the largest failure (30-57%),** and a third of the archive's start states had Link on his last heart
+  (27 of 77 in zelda-x2). Fix: **healthier start states.** The cell definition takes a `prefer` list (Zelda: hearts
+  filled, the current heart full); when a game reaches an archived cell with a higher preference in at most twice the
+  steps, its state replaces the start state (the route, steps and entry spot stay). Self-imitation runs die far less
+  either way.
+- **Walks timing out between cells were nearly all in game mode 7, the screen scroll.** Fix: the walk timer counts only
+  steps spent in a cell. This removed those failures but didn't raise success (those walks were mostly going the wrong
+  way or died later); it stays, since it scores walks more correctly.
+- **Walk safety** (walks pay for damage and lose 1 for dying, `WalkSafety`) didn't reduce deaths in zelda-x2 (30% -> 39%
+  of failures) and is off by default.
+
+**Robustness.** A run crashed when Windows refused to replace `status.json` while another program read it; file and
+folder replacements now retry for about 2 seconds, and a status, picture or metrics write that still fails is a warning,
+not a stop.
+
+**Memory.** Defaults are now 600,000 world-model replay steps (about 4.5 GB, was 2,000,000) and 30,000 self-imitation
+steps with walks of at most 1,000 steps kept (was 50,000 and 1,500).

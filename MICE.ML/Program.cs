@@ -3,7 +3,7 @@ using MICE.ML;
 
 // MICE.ML: teaches an agent to play a NES game from the screen alone, rewarded only for finding things it hasn't seen.
 //
-//   MICE.ML train --rom <file.nes> [--profile <game.json>] [--goals] [--tiles] [--world-model] [--run <folder>] [--envs N] [--threads N] [--max-steps N] [--device cuda|cpu]
+//   MICE.ML train --rom <file.nes> [--profile <game.json>] [--goals] [--self-imitation] [--tiles] [--world-model] [--run <folder>] [--envs N] [--threads N] [--max-steps N] [--device cuda|cpu]
 //   MICE.ML probe --rom <file.nes> --profile <game.json> [--machines N] [--steps N] [--out <folder>]
 //   MICE.ML status [--run <folder>]
 //   MICE.ML stop [--run <folder>]
@@ -235,6 +235,7 @@ static int Train(Dictionary<string, string> options)
         }
 
         if (options.ContainsKey("tiles")) config.TileMap = true;
+        if (options.ContainsKey("self-imitation")) config.SelfImitation = true;
         if (options.ContainsKey("world-model")) config.WorldModel = true;
         Directory.CreateDirectory(run);
         config.Save(configPath);
@@ -311,7 +312,7 @@ static int Status(Dictionary<string, string> options)
     }
     if (status.ArchiveCells > 0)
     {
-        Console.WriteLine($"Archive:          {status.ArchiveCells:N0} cells (+{status.NewCellsLastUpdate} last update), {status.ArchiveStartsLastUpdate} games started from cells last update");
+        Console.WriteLine($"Archive:          {status.ArchiveCells:N0} cells (+{status.NewCellsLastUpdate} last update), {status.ArchiveStartsLastUpdate} games started from cells last update, {status.PreferredSwaps:N0} start states swapped for healthier ones this session");
         Console.WriteLine($"  per part:       {string.Join(", ", status.CellsByFirstPart.Select(c => $"{c.Key}: {c.Value}"))}");
         Console.WriteLine("  next to explore from:");
         foreach (var cell in status.FrontierCells)
@@ -326,6 +327,11 @@ static int Status(Dictionary<string, string> options)
         }
 
         Console.WriteLine($"Frontier:         {status.Frontier}");
+    }
+
+    if (status.SelfImitation)
+    {
+        Console.WriteLine($"Self-imitation:   {status.SelfImitationWalks:N0} successful walks kept ({status.SelfImitationSteps:N0} steps held), loss {status.SelfImitationLoss:G4}, {status.SelfImitationUseful:P0} of sampled steps still beat the value");
     }
 
     if (status.WorldModel)
@@ -362,6 +368,16 @@ static int Status(Dictionary<string, string> options)
     {
         Console.WriteLine($"Returns:          d = {status.ReturnHops} hops ({(status.LastCurriculumRate is double rate ? $"last judged at {rate:P0} success" : "not judged yet")}), {status.ReturnSuccessesLastUpdate} of {status.ReturnsLastUpdate} reached their target last update, {status.ReturningShare:P0} of steps spent walking");
         Console.WriteLine($"  by distance:    {string.Join(", ", status.ReturnsByDistance.Select(r => $"{r.Key} hops: {r.Value}"))}");
+        if (status.WalkFailures.Values.Sum() > 0)
+        {
+            long all = status.WalkFailures.Values.Sum();
+            Console.WriteLine($"  failures:       {string.Join(", ", status.WalkFailures.Select(f => $"{f.Key} {f.Value:N0} ({f.Value / (double)all:P0})"))}  (this session)");
+            if (status.BetweenCellStates.Count > 0)
+            {
+                Console.WriteLine($"  between cells:  {string.Join(", ", status.BetweenCellStates.Select(s => $"[{s.Key}] {s.Value:N0}"))}");
+            }
+        }
+
         Console.WriteLine($"  from power-on:  {status.PowerOnReturnSuccesses:N0} of {status.PowerOnReturns:N0} reached their target, most hops walked {status.BestPowerOnHops}");
         Console.WriteLine($"  steps per hop:  {status.StepsPerHop:F1} walking, {status.ArchiveStepsPerHop:F1} on the archive's routes");
     }
@@ -411,7 +427,7 @@ static int Probe(Dictionary<string, string> options)
 
 static int Help()
 {
-    Console.WriteLine("MICE.ML train --rom <file.nes> [--profile <game.json>] [--goals] [--tiles] [--world-model] [--run <folder>] [--envs N] [--threads N] [--max-steps N] [--device cuda|cpu] [--seed N]");
+    Console.WriteLine("MICE.ML train --rom <file.nes> [--profile <game.json>] [--goals] [--self-imitation] [--tiles] [--world-model] [--run <folder>] [--envs N] [--threads N] [--max-steps N] [--device cuda|cpu] [--seed N]");
     Console.WriteLine("MICE.ML probe --rom <file.nes> --profile <game.json> [--machines N] [--steps N] [--out <folder>]");
     Console.WriteLine("MICE.ML status [--run <folder>]");
     Console.WriteLine("MICE.ML stop [--run <folder>]");

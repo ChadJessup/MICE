@@ -57,6 +57,16 @@ namespace MICE.ML
         private readonly bool[] firstStep = [];
         private readonly Random worldModelRandom = new(4242);
         private long worldModelTrainingSteps;
+
+        // Self-imitation (1b): the buffer of successful walks, and per game the walk it is on (reserved up front).
+        private readonly SelfImitationBuffer? selfImitation;
+        private readonly byte[][] walkObservations = [];
+        private readonly float[][] walkFeatures = [];
+        private readonly int[][] walkActions = [];
+        private readonly float[][] walkRewards = [];
+        private readonly int[] walkLength = [];
+        private readonly bool[] walkTooLong = [];
+        private readonly Random selfImitationRandom = new(5151);
         private readonly ConcurrentQueue<(double Return, int[] Values)> finishedGames = new();
         private readonly Queue<(long Update, double Return)> recentGameReturns = new();
 
@@ -125,6 +135,7 @@ namespace MICE.ML
             if (hasCheckpoint)
             {
                 this.archive?.Load(checkpoint);
+                this.archive?.RecomputePreference(this.profile!.Cell!);
                 this.visitCounts.Load(Path.Combine(checkpoint, "visits.bin"));
                 if (this.curriculum != null)
                 {
@@ -170,6 +181,23 @@ namespace MICE.ML
 
             this.trainedParameters = [.. this.policy.parameters(), .. this.curiosity.PredictorParameters];
             this.optimizer = torch.optim.Adam(this.trainedParameters, config.LearningRate);
+
+            if (config.SelfImitation)
+            {
+                if (!NesEnvironment.UsesGoals(this.profile, config))
+                {
+                    throw new InvalidOperationException("Self-imitation learns from goal walks; it needs a goal-conditioned or robustification run.");
+                }
+
+                int n = config.Environments, max = config.SelfImitationMaxWalk;
+                this.selfImitation = new SelfImitationBuffer(config.SelfImitationSteps, this.featureCount);
+                this.walkObservations = Enumerable.Range(0, n).Select(_ => new byte[max * NesEnvironment.ObservationLength]).ToArray();
+                this.walkFeatures = Enumerable.Range(0, n).Select(_ => new float[max * this.featureCount]).ToArray();
+                this.walkActions = Enumerable.Range(0, n).Select(_ => new int[max]).ToArray();
+                this.walkRewards = Enumerable.Range(0, n).Select(_ => new float[max]).ToArray();
+                this.walkLength = new int[n];
+                this.walkTooLong = new bool[n];
+            }
 
             if (config.WorldModel)
             {
@@ -295,6 +323,11 @@ namespace MICE.ML
                             this.firstStep[i] = ended;
                         }
 
+                        if (this.selfImitation != null)
+                        {
+                            this.RecordWalkStep(i, returning[row + i], observations[t], features[t], (int)chosen[i], progressRewards[row + i], environment);
+                        }
+
                         if (ended)
                         {
                             Interlocked.Increment(ref this.episodesFinishedThisUpdate);
@@ -321,6 +354,7 @@ namespace MICE.ML
                 this.UpdateReturnStatus(returning);
                 this.UpdateRobustStatus();
                 this.TrainWorldModel();
+                this.SelfImitate();
 
                 // 3. Report.
                 this.status.Updates++;
@@ -343,9 +377,11 @@ namespace MICE.ML
                     .ToDictionary(a => ActionName(a), a => Math.Round(actionCounts[a] / (double)this.stepsPerUpdate, 4));
                 this.status.TrainingHours = this.previousTrainingHours + clock.Elapsed.TotalHours;
 
+                // The pictures, status and metrics are for watching; a file another program holds open past the retries
+                // costs that update's copy, never the run.
                 if (this.status.Updates % this.config.SnapshotEvery == 0)
                 {
-                    this.WriteSnapshot();
+                    KeepGoing("snapshot.png", this.WriteSnapshot);
                 }
 
                 if (this.status.Updates % this.config.CheckpointEvery == 0)
@@ -354,8 +390,8 @@ namespace MICE.ML
                 }
 
                 this.status.UpdatedUtc = DateTime.UtcNow;
-                this.status.Save(this.StatusPath);
-                this.AppendMetrics();
+                KeepGoing("status.json", () => this.status.Save(this.StatusPath));
+                KeepGoing("metrics.csv", this.AppendMetrics);
 
                 Console.WriteLine(
                     $"{DateTime.Now:HH:mm:ss} update {this.status.Updates}  steps {this.status.TotalSteps:N0}  " +
@@ -387,6 +423,21 @@ namespace MICE.ML
             }
 
             Console.WriteLine($"Stopped after update {this.status.Updates}; checkpoint saved.");
+        }
+
+        /// <summary>
+        /// Runs <paramref name="write"/>, and if it still fails after its retries, logs a warning and carries on.
+        /// </summary>
+        private static void KeepGoing(string what, Action write)
+        {
+            try
+            {
+                write();
+            }
+            catch (Exception exception) when (exception is UnauthorizedAccessException or IOException)
+            {
+                Console.Error.WriteLine($"{DateTime.Now:HH:mm:ss} warning: couldn't write {what} this update ({exception.Message}); training goes on.");
+            }
         }
 
         public void MarkFailed(Exception exception)
@@ -475,6 +526,7 @@ namespace MICE.ML
 
             var cells = this.archive.Snapshot();
             this.status.ArchiveCells = cells.Count;
+            this.status.PreferredSwaps = this.archive.PreferredSwaps;
             this.status.NewCellsLastUpdate = this.archive.TakeNewCellCount();
             this.status.ArchiveStartsLastUpdate = archiveStarts;
             var parts = this.profile!.Cell!.Parts;
@@ -513,6 +565,8 @@ namespace MICE.ML
             this.status.ReturnsByDistance = ReturnCurriculum.Buckets
                 .Select((b, i) => (b.Name, Text: c.Attempts[i] == 0 ? "none yet" : $"{c.Successes[i]:N0} of {c.Attempts[i]:N0} ({c.Successes[i] / (double)c.Attempts[i]:P0})"))
                 .ToDictionary(x => x.Name, x => x.Text);
+            this.status.BetweenCellStates = c.BetweenCellStates.OrderByDescending(s => s.Value).Take(5).ToDictionary(s => s.Key, s => s.Value);
+            this.status.WalkFailures = Enum.GetValues<WalkFailure>().Where(f => f != WalkFailure.None).ToDictionary(f => f.ToString(), f => c.Failures[(int)f]);
             this.status.PowerOnReturns = c.PowerOnAttempts;
             this.status.PowerOnReturnSuccesses = c.PowerOnSuccesses;
             this.status.BestPowerOnHops = c.BestPowerOnHops;
@@ -562,6 +616,85 @@ namespace MICE.ML
             this.status.WorldModelTrainingSteps = this.worldModelTrainingSteps;
             this.status.WorldModelLoss = total / steps;
             this.status.WorldModelLosses = $"frame {frame / steps:G4}, features {features / steps:G4}, reward {reward / steps:G3}, continue {cont / steps:G3}, KL {kl / steps:G3}";
+        }
+
+        /// <summary>
+        /// Self-imitation: adds game <paramref name="i"/>'s step to the walk it is on (if it was walking), and when the
+        /// walk ends, keeps it if it reached its target (and wasn't longer than SelfImitationMaxWalk).
+        /// </summary>
+        private void RecordWalkStep(int i, bool wasWalking, byte[] stepObservations, float[] stepFeatures, int action, float reward, NesEnvironment environment)
+        {
+            if (wasWalking)
+            {
+                int t = this.walkLength[i];
+                if (t < this.config.SelfImitationMaxWalk)
+                {
+                    Buffer.BlockCopy(stepObservations, i * NesEnvironment.ObservationLength, this.walkObservations[i], t * NesEnvironment.ObservationLength, NesEnvironment.ObservationLength);
+                    Array.Copy(stepFeatures, i * this.featureCount, this.walkFeatures[i], t * this.featureCount, this.featureCount);
+                    this.walkActions[i][t] = action;
+                    this.walkRewards[i][t] = reward;
+                    this.walkLength[i] = t + 1;
+                }
+                else
+                {
+                    this.walkTooLong[i] = true;
+                }
+            }
+
+            if (environment.WalkEndedThisStep)
+            {
+                if (environment.WalkReached && !this.walkTooLong[i] && this.walkLength[i] > 0)
+                {
+                    this.selfImitation!.AddWalk(this.walkObservations[i], this.walkFeatures[i], this.walkActions[i], this.walkRewards[i], this.walkLength[i], this.config.ProgressGamma);
+                }
+
+                this.walkLength[i] = 0;
+                this.walkTooLong[i] = false;
+            }
+        }
+
+        /// <summary>
+        /// Self-imitation (Oh et al. 2018): a few minibatches of steps from successful walks; the policy is pushed towards
+        /// their actions, and the progress value up to their returns, only where the return beat the value it expected.
+        /// </summary>
+        private void SelfImitate()
+        {
+            if (this.selfImitation == null)
+            {
+                return;
+            }
+
+            this.status.SelfImitation = true;
+            this.status.SelfImitationSteps = this.selfImitation.Count;
+            this.status.SelfImitationWalks = this.selfImitation.WalksAdded;
+            int size = this.config.SelfImitationBatch;
+            if (this.selfImitation.Count < size)
+            {
+                return;
+            }
+
+            double lossSum = 0, usefulSum = 0;
+            this.policy.train();
+            for (int u = 0; u < this.config.SelfImitationUpdates; u++)
+            {
+                var (obs, feats, acts, rets) = this.selfImitation.Sample(this.selfImitationRandom, size);
+                using var scope = torch.NewDisposeScope();
+                var (logits, _, value) = this.policy.forward(this.ToInput(obs, size), this.ToFeatures(feats, size));
+                var logProbs = logits.log_softmax(-1).gather(1, torch.tensor(acts, device: this.device).unsqueeze(-1)).squeeze(-1);
+                var advantage = (torch.tensor(rets, device: this.device) - value).clamp_min(0);
+                var policyLoss = -(logProbs * advantage.detach()).mean();
+                var valueLoss = 0.5 * advantage.pow(2).mean();
+                var loss = this.config.SelfImitationWeight * (policyLoss + 0.01 * valueLoss);
+                this.optimizer.zero_grad();
+                loss.backward();
+                torch.nn.utils.clip_grad_norm_(this.trainedParameters, this.config.MaxGradientNorm);
+                this.optimizer.step();
+                lossSum += loss.item<float>();
+                usefulSum += advantage.gt(0).to(torch.float32).mean().item<float>();
+            }
+
+            this.status.SelfImitationLoss = lossSum / this.config.SelfImitationUpdates;
+            this.status.SelfImitationUseful = usefulSum / this.config.SelfImitationUpdates;
         }
 
         /// <summary>
@@ -1090,10 +1223,10 @@ namespace MICE.ML
 
             if (Directory.Exists(final))
             {
-                Directory.Move(final, previous);
+                Retry.FileOperation(() => Directory.Move(final, previous));
             }
 
-            Directory.Move(temp, final);
+            Retry.FileOperation(() => Directory.Move(temp, final));
             this.status.LastCheckpoint = final;
         }
 

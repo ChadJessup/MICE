@@ -297,6 +297,25 @@ namespace MICE.ML
     {
         public List<RamValue> Parts { get; set; } = [];
 
+        /// <summary>
+        /// Values that make one saved moment of a cell better to start from than another (e.g. health): their sum is the
+        /// moment's preference, and the archive swaps in a game's state when it reaches the cell with a higher one (see
+        /// <see cref="CellArchive.Report"/>). Optional; not part of the cell's key.
+        /// </summary>
+        public List<RamValue> Prefer { get; set; } = [];
+
+        /// <summary>Gets the preference of the moment <paramref name="ram"/> shows (the sum of the <see cref="Prefer"/> values).</summary>
+        public int Preference(ReadOnlySpan<byte> ram)
+        {
+            int sum = 0;
+            foreach (var value in this.Prefer)
+            {
+                sum += value.Read(ram);
+            }
+
+            return sum;
+        }
+
         /// <summary>Conditions like "0x0012=5" that must all hold for the moment to count (and be saved).</summary>
         public List<string> When { get; set; } = [];
 
@@ -309,12 +328,27 @@ namespace MICE.ML
                 throw new InvalidDataException($"{path}: the cell needs at least one part.");
             }
 
-            foreach (var part in this.Parts)
+            foreach (var part in this.Parts.Concat(this.Prefer))
             {
                 part.Validate(path);
             }
 
             this.conditions = this.When.Select(ProgressTerm.ParseCondition).ToList();
+        }
+
+        /// <summary>
+        /// Gets the current values of the condition addresses, e.g. "$0012=07 $00E0=00 $00E1=00" (to see why a moment
+        /// isn't a cell).
+        /// </summary>
+        public string DescribeConditions(ReadOnlySpan<byte> ram)
+        {
+            var parts = new List<string>();
+            foreach (var (address, _) in this.conditions)
+            {
+                parts.Add($"${address:X4}={ram[address]:X2}");
+            }
+
+            return string.Join(" ", parts);
         }
 
         /// <summary>
